@@ -1,0 +1,9 @@
+<project name="repo-modules" basedir=".">
+  
+  <repo-inst org="org.shredzone.acme4j" module="acme4j-client" rev="[2.11,)" conf="master"/>
+  <repo-inst org="org.shredzone.acme4j" module="acme4j-utils" rev="[2.11,)" conf="master"/>
+  <repo-inst org="org.bouncycastle" module="bcpg-jdk15on" rev="[1.66,)"/>
+  <repo-inst org="org.bouncycastle" module="bcprov-jdk15on" rev="[1.66,)"/>
+  <repo-inst org="org.bouncycastle" module="bcpkix-jdk15on" rev="[1.66,)"/>
+  
+</project>

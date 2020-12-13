@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ivy-module version="2.0">
+  <info organisation="spiralcraft" module="acmessl">
+  </info> 
+  
+  <configurations>
+    <conf name="default"/>
+    <conf name="test"/>
+  </configurations>
+    
+  <publications>
+    <artifact name="spiralcraft-acmessl" type="jar" ext="jar"/>
+  </publications> 
+    
+  <dependencies>
+
+    <dependency org="spiralcraft" name="core" rev="[0.4.17-dev93,)"/>
+    <dependency org="spiralcraft" name="pioneer" rev="[0.4.17-dev25,)" conf="test->default"/>
+    <dependency org="spiralcraft" name="gui" rev="[0.4.17-dev12,)" conf="test->default"/>
+    <dependency org="org.shredzone.acme4j" name="acme4j-client" rev="[2.11,)" conf="default->master"/>
+    <dependency org="org.shredzone.acme4j" name="acme4j-utils" rev="[2.11,)" conf="default->master"/>
+    <dependency org="org.bouncycastle" name="bcpg-jdk15on" rev="[1.66,)"/>
+    <dependency org="org.bouncycastle" name="bcprov-jdk15on" rev="[1.66,)"/>
+    <dependency org="org.bouncycastle" name="bcpkix-jdk15on" rev="[1.66,)"/>
+
+    <exclude artifact="spiralcraft-textgen-test"/>
+    <exclude artifact="spiralcraft-core-test"/>
+    
+    <conflict manager="latest-compatible"/>
+  </dependencies>
+
+</ivy-module>

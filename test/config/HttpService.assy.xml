@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="WINDOWS-1252"?>
+<httpd:HttpService 
+  xmlns:httpd="class:/spiralcraft/pioneer/httpd" 
+  xmlns:net="class:/spiralcraft/pioneer/net"
+  xmlns:here="./"
+  >
+ 
+  <listeners>
+
+  </listeners>
+      
+  <serviceContext>
+    <httpd:SimpleHttpServiceContext>
+                  
+      <documentRoot>webroot
+      </documentRoot>
+
+      <maxSessionInactiveInterval>7200
+      </maxSessionInactiveInterval>
+      
+      <servletMappings>
+
+        <httpd:ServletMapping>
+        
+          <servletName>file
+          </servletName>
+        
+          <URLPattern>/
+          </URLPattern>
+        
+        </httpd:ServletMapping>
+
+      </servletMappings>
+                    
+      <servletHolders>
+                        
+        <httpd:ServletHolder>
+                            
+          <servletName>file
+          </servletName>
+          
+          <dataURI>config/FileServlet.xml
+          </dataURI>
+                            
+        </httpd:ServletHolder>
+                        
+      </servletHolders>
+      
+      <errorPages>
+        <httpd:ErrorPage>
+          <errorCode>404
+          </errorCode>
+          <location>/404.html
+          </location>
+        </httpd:ErrorPage>
+      </errorPages>
+      
+    </httpd:SimpleHttpServiceContext>
+  </serviceContext>
+</httpd:HttpService>
+    

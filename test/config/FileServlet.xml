@@ -1,0 +1,9 @@
+<httpd:FileServlet
+  xmlns:httpd="class:/spiralcraft/pioneer/httpd"
+  >
+  
+  <defaultCacheSeconds>60
+  </defaultCacheSeconds>
+  <debugLevel>FINE
+  </debugLevel>
+</httpd:FileServlet>
