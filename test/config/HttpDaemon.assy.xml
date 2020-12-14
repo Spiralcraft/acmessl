@@ -3,6 +3,7 @@
   xmlns:service="class:/spiralcraft/service" 
   xmlns:httpd="class:/spiralcraft/pioneer/httpd" 
   xmlns:net="class:/spiralcraft/pioneer/net"
+  xmlns:acme="class:/spiralcraft/acmessl"
   xmlns:here="./"
   >
 
@@ -24,8 +25,21 @@
           
           <serverSocketFactory>
             <net:SecureServerSocketFactory>
-            
-            
+              <keystoreResource>context://config/cert/acmetest.spiralcraft.com.jks
+              </keystoreResource>
+          
+              <keyAlias>https
+              </keyAlias>
+          
+              <passphrase>acme!test
+              </passphrase>                
+              
+              <certManager>
+                <acme:AcmeCertManager>
+                  <accountContactURI>mailto:dns@spiralcraft.com
+                  </accountContactURI>
+                </acme:AcmeCertManager>
+              </certManager>
             </net:SecureServerSocketFactory>
           </serverSocketFactory>
     
