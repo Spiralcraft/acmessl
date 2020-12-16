@@ -1,0 +1,6 @@
+<vfs:Package
+  xmlns:vfs="class:/spiralcraft/vfs/"
+  >
+  <base>../config
+  </base>
+</vfs:Package>
