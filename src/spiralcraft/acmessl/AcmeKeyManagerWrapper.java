@@ -49,21 +49,27 @@ public class AcmeKeyManagerWrapper
     log.fine("ALPN01 identifier is "+identifier);
   }
 
+  private String chooseServerAliasFromHandshakeSession(ExtendedSSLSession hs)
+  {
+    List<SNIServerName> sni = hs.getRequestedServerNames();
+    for (SNIServerName sn:sni)
+    { 
+      log.fine("Requested server "+sn);
+      log.fine("Encoded="+ByteArrayToHex.instance().toString(sn.getEncoded()));
+      if (Arrays.equals(sn.getEncoded(),alpnDomain.getBytes(StandardCharsets.UTF_8)))
+      { log.fine("Request matches ALPN domain "+alpnDomain);
+      }
+    }
+    return null;
+  }
+  
   @Override    
   public String chooseEngineServerAlias(String keyType, Principal[] issuers, SSLEngine engine)
   {
     log.info("SSLEngine.handshakeSession: "+engine.getHandshakeSession());
     if( engine.getHandshakeSession() instanceof ExtendedSSLSession )
     {
-      List<SNIServerName> sni = ((ExtendedSSLSession)engine.getHandshakeSession()).getRequestedServerNames();
-      for (SNIServerName sn:sni)
-      { 
-        log.fine("Requested server "+sn);
-        log.fine("Encoded="+ByteArrayToHex.instance().toString(sn.getEncoded()));
-        if (Arrays.equals(sn.getEncoded(),alpnDomain.getBytes(StandardCharsets.UTF_8)))
-        { log.fine("Request matches ALPN domain "+alpnDomain);
-        }
-      }
+      chooseServerAliasFromHandshakeSession((ExtendedSSLSession) engine.getHandshakeSession());
                   // select the proper certificate alias based on SNI here
     }
     return delegate.chooseEngineServerAlias(keyType, issuers, engine);
@@ -114,13 +120,7 @@ public class AcmeKeyManagerWrapper
     log.info("SSLSocket.handshakeSession: "+session);
     if( session instanceof ExtendedSSLSession )
     {
-      List<SNIServerName> sni = ((ExtendedSSLSession) session).getRequestedServerNames();
-      for (SNIServerName sn:sni)
-      { log.fine("Requested server "+sn);
-      }
-      
-      log.fine(((ExtendedSSLSession) session).getProtocol());
-      
+      chooseServerAliasFromHandshakeSession((ExtendedSSLSession) session);
                   // select the proper certificate alias based on SNI here
     }    
     String sa=delegate.chooseServerAlias(keyType, issuers, socket);
