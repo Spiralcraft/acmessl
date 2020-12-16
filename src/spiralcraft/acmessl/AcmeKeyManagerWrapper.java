@@ -29,16 +29,18 @@ public class AcmeKeyManagerWrapper
     =ClassLog.getInstance(AcmeKeyManagerWrapper.class);
     
   private final X509ExtendedKeyManager delegate;
-
+  private final AcmeCertManager certManager;
+  
   private Identifier alpn01Identifier;
   private KeyPair alpn01KeyPair;
   private X509Certificate alpn01Cert;
   private String alpnDomain;
   private String alpnAlias="ALPN_ALIAS";
   
-  public AcmeKeyManagerWrapper(X509ExtendedKeyManager delegate)
+  public AcmeKeyManagerWrapper(X509ExtendedKeyManager delegate,AcmeCertManager certManager)
   { 
     this.delegate=delegate;
+    this.certManager=certManager;
   }
   
   public void addAlpn01Entry(String domain,Identifier identifier,KeyPair kp,X509Certificate cert)
@@ -53,6 +55,7 @@ public class AcmeKeyManagerWrapper
   private String chooseServerAliasFromHandshakeSession(ExtendedSSLSession hs)
   {
     List<SNIServerName> sni = hs.getRequestedServerNames();
+    hs.getR
     for (SNIServerName sn:sni)
     { 
       log.fine("Requested server "+sn);
@@ -142,10 +145,12 @@ public class AcmeKeyManagerWrapper
     String alias)
   { 
     if (alias==alpnAlias)
-    { return  new X509Certificate[] {this.alpn01Cert};
+    { 
+      log.fine("Returning alpn cert");
+      return  new X509Certificate[] {this.alpn01Cert};
     }
     
-    log.fine(".");
+    log.fine("Returning certificate chain for: "+alias);
     return delegate.getCertificateChain(alias);
   }
 
@@ -154,10 +159,12 @@ public class AcmeKeyManagerWrapper
     String alias)
   { 
     if (alias==alpnAlias)
-    { return this.alpn01KeyPair.getPrivate();
+    { 
+      log.fine("Returning alpn private key");
+      return this.alpn01KeyPair.getPrivate();
     }
     
-    log.fine(".");
+    log.fine("Returning private key for: "+alias);
     return delegate.getPrivateKey(alias);
   }
   
