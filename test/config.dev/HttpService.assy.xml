@@ -17,7 +17,7 @@
       
       <serverSocketFactory>
         <net:SecureServerSocketFactory>
-          <logLevel>CONFIG
+          <logLevel>FINE
           </logLevel>
 
           <keystoreResource>context://config/cert/acmetest.spiralcraft.com.jks

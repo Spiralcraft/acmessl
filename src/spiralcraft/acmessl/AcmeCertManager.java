@@ -162,7 +162,7 @@ public class AcmeCertManager
     if (keyManager instanceof X509ExtendedKeyManager)
     { 
       AcmeKeyManagerWrapper kmw 
-        =new AcmeKeyManagerWrapper((X509ExtendedKeyManager) keyManager);
+        =new AcmeKeyManagerWrapper((X509ExtendedKeyManager) keyManager,this);
       kmw.addAlpn01Entry(domain,alpn01Identifier,alpn01KeyPair,alpn01Cert);
       return kmw;
     }
