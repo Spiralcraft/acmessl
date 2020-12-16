@@ -52,10 +52,12 @@ public class AcmeKeyManagerWrapper
     log.fine("ALPN01 identifier is "+identifier);
   }
 
-  private String chooseServerAliasFromHandshakeSession(ExtendedSSLSession hs)
+  private String chooseServerAliasFromHandshakeSession
+    (ExtendedSSLSession hs,String applicationProtocol)
   {
     List<SNIServerName> sni = hs.getRequestedServerNames();
     log.fine("HandshakeSession.protocol: "+hs.getProtocol());
+    log.fine("handshakeApplicationProtocol: "+applicationProtocol);
     for (SNIServerName sn:sni)
     { 
       log.fine("Requested server "+sn);
@@ -63,7 +65,11 @@ public class AcmeKeyManagerWrapper
       if (Arrays.equals(sn.getEncoded(),alpnDomain.getBytes(StandardCharsets.UTF_8)))
       { 
         log.fine("Request matches ALPN domain "+alpnDomain);
-        return alpnAlias;
+        if ("acme-tls/1".equals(applicationProtocol))
+        { 
+          log.fine("Using acme-tls/1 protocol");
+          return alpnAlias;
+        }
       }
     }
     return null;
@@ -73,9 +79,13 @@ public class AcmeKeyManagerWrapper
   public String chooseEngineServerAlias(String keyType, Principal[] issuers, SSLEngine engine)
   {
     log.info("SSLEngine.handshakeSession: "+engine.getHandshakeSession());
+    String ap=engine.getHandshakeApplicationProtocol();
     if( engine.getHandshakeSession() instanceof ExtendedSSLSession )
     {
-      String alias=chooseServerAliasFromHandshakeSession((ExtendedSSLSession) engine.getHandshakeSession());
+      String alias=chooseServerAliasFromHandshakeSession
+          ((ExtendedSSLSession) engine.getHandshakeSession()
+          ,ap
+          );
       if (alias!=null)
       { return alias;
       }
@@ -129,7 +139,8 @@ public class AcmeKeyManagerWrapper
     log.info("SSLSocket.handshakeSession: "+session);
     if( session instanceof ExtendedSSLSession )
     {
-      String alias=chooseServerAliasFromHandshakeSession((ExtendedSSLSession) session);
+      String ap=((SSLSocket) socket).getHandshakeApplicationProtocol();
+      String alias=chooseServerAliasFromHandshakeSession((ExtendedSSLSession) session,ap);
       if (alias!=null)
       { return alias;
       }
