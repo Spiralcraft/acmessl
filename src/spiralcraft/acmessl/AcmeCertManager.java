@@ -314,10 +314,13 @@ public class AcmeCertManager
   @Override
   public void socketReady()
   {
+    log.fine("Socket ready");
     try
     {
       if (pendingAlpn01Challenge!=null)
-      { pendingAlpn01Challenge.trigger();
+      { 
+        log.fine("Triggering ALPN01 Challenge");
+        pendingAlpn01Challenge.trigger();
       }
     }
     catch (AcmeException x)
