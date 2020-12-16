@@ -1,10 +1,12 @@
 package spiralcraft.acmessl;
 
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.List;
 
 import javax.net.ssl.ExtendedSSLSession;
@@ -17,6 +19,8 @@ import javax.net.ssl.X509ExtendedKeyManager;
 import org.shredzone.acme4j.Identifier;
 
 import spiralcraft.log.ClassLog;
+import spiralcraft.util.ArrayUtil;
+import spiralcraft.util.string.ByteArrayToHex;
 
 public class AcmeKeyManagerWrapper
   extends X509ExtendedKeyManager
@@ -29,14 +33,16 @@ public class AcmeKeyManagerWrapper
   private Identifier alpn01Identifier;
   private KeyPair alpn01KeyPair;
   private X509Certificate alpn01Cert;
+  private String alpnDomain;
   
   public AcmeKeyManagerWrapper(X509ExtendedKeyManager delegate)
   { 
     this.delegate=delegate;
   }
   
-  public void addAlpn01Entry(Identifier identifier,KeyPair kp,X509Certificate cert)
+  public void addAlpn01Entry(String domain,Identifier identifier,KeyPair kp,X509Certificate cert)
   {
+    this.alpnDomain=domain;
     this.alpn01Identifier=identifier;
     this.alpn01KeyPair=kp;
     this.alpn01Cert=cert;
@@ -51,7 +57,12 @@ public class AcmeKeyManagerWrapper
     {
       List<SNIServerName> sni = ((ExtendedSSLSession)engine.getHandshakeSession()).getRequestedServerNames();
       for (SNIServerName sn:sni)
-      { log.fine("Requested server "+sn);
+      { 
+        log.fine("Requested server "+sn);
+        log.fine("Encoded="+ByteArrayToHex.instance().toString(sn.getEncoded()));
+        if (Arrays.equals(sn.getEncoded(),alpnDomain.getBytes(StandardCharsets.UTF_8)))
+        { log.fine("Request matches ALPN domain "+alpnDomain);
+        }
       }
                   // select the proper certificate alias based on SNI here
     }

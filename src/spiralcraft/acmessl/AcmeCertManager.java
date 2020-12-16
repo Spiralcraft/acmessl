@@ -163,7 +163,7 @@ public class AcmeCertManager
     { 
       AcmeKeyManagerWrapper kmw 
         =new AcmeKeyManagerWrapper((X509ExtendedKeyManager) keyManager);
-      kmw.addAlpn01Entry(alpn01Identifier,alpn01KeyPair,alpn01Cert);
+      kmw.addAlpn01Entry(domain,alpn01Identifier,alpn01KeyPair,alpn01Cert);
       return kmw;
     }
     else
