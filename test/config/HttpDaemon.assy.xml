@@ -4,49 +4,14 @@
   xmlns:httpd="class:/spiralcraft/pioneer/httpd" 
   xmlns:net="class:/spiralcraft/pioneer/net"
   xmlns:acme="class:/spiralcraft/acmessl"
+  xmlns:config="context://config"
   xmlns:here="./"
   >
 
   <services>
   
-    <here:HttpService>
+    <config:HttpService>
  
-      <listeners>
-        <net:Listener>
-
-          <port>8080
-          </port>
-
-        </net:Listener>
-        <net:Listener>
-    
-          <port>8443
-          </port>
-          
-          <serverSocketFactory>
-            <net:SecureServerSocketFactory>
-              <keystoreResource>context://config/cert/acmetest.spiralcraft.com.jks
-              </keystoreResource>
-          
-              <keyAlias>https
-              </keyAlias>
-          
-              <passphrase>acme!test
-              </passphrase>                
-              
-              <certManager>
-                <acme:AcmeCertManager>
-                  <domain>test.spiralcraft.com
-                  </domain>
-                  <accountContactURI>mailto:dns@spiralcraft.com
-                  </accountContactURI>
-                </acme:AcmeCertManager>
-              </certManager>
-            </net:SecureServerSocketFactory>
-          </serverSocketFactory>
-    
-        </net:Listener>        
-      </listeners>
       
       <handlerQueue.initialThreadCount>10
       </handlerQueue.initialThreadCount>
@@ -68,7 +33,7 @@
       </debugService>
       <debugProtocol>false
       </debugProtocol>
-    </here:HttpService>
+    </config:HttpService>
   </services>
 </service:Daemon>
     
