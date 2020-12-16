@@ -36,6 +36,8 @@
               
               <certManager>
                 <acme:AcmeCertManager>
+                  <domain>test.spiralcraft.com
+                  </domain>
                   <accountContactURI>mailto:dns@spiralcraft.com
                   </accountContactURI>
                 </acme:AcmeCertManager>

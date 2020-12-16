@@ -3,11 +3,18 @@ package spiralcraft.acmessl;
 import org.shredzone.acme4j.util.KeyPairUtils;
 import org.shredzone.acme4j.Account;
 import org.shredzone.acme4j.AccountBuilder;
+import org.shredzone.acme4j.Authorization;
+import org.shredzone.acme4j.Identifier;
+import org.shredzone.acme4j.Login;
+import org.shredzone.acme4j.Order;
 import org.shredzone.acme4j.Session;
+import org.shredzone.acme4j.Status;
+import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.util.CertificateUtils;
 
 import spiralcraft.log.ClassLog;
+import spiralcraft.log.Level;
 import spiralcraft.vfs.Resource;
 
 import java.io.IOException;
@@ -28,11 +35,16 @@ import java.security.PublicKey;
 import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Date;
 
+import javax.net.ssl.KeyManager;
+import javax.net.ssl.X509ExtendedKeyManager;
 
 import spiralcraft.pioneer.net.CertManager;
 import spiralcraft.util.Path;
+import spiralcraft.util.string.DateToString;
 
 public class AcmeCertManager
   implements CertManager
@@ -52,6 +64,13 @@ public class AcmeCertManager
   private String accountKeyAlias="account";
   private URI providerURI=URI.create("acme://letsencrypt.org/staging");
 
+  private String domain;
+  
+  private TlsAlpn01Challenge pendingAlpn01Challenge;
+  private Identifier alpn01Identifier;
+  private KeyPair alpn01KeyPair;
+  private X509Certificate alpn01Cert;
+  
   public void setAccountKeystoreResource(Resource accountKeystoreResource)
   { this.accountKeystoreResource=accountKeystoreResource;
   }
@@ -67,7 +86,16 @@ public class AcmeCertManager
   public void setProviderURI(URI providerURI)
   { this.providerURI=providerURI;
   }
-    
+  
+  /**
+   * The domain of the certificate is being managed
+   * 
+   * @param domain
+   */
+  public void setDomain(String domain)
+  { this.domain=domain;
+  }
+  
   public KeyPair generateAccountKeyPair()
     throws IOException
   {
@@ -97,11 +125,30 @@ public class AcmeCertManager
           ,NoSuchAlgorithmException
           ,UnrecoverableKeyException
   { 
-    KeyPair accountKeypair=ensureAccountKeypair();
+    KeyPair accountKeyPair=ensureAccountKeyPair();
     try
     {
-      Account account=ensureAccount(accountKeypair);
-    
+      Session session=establishSession();
+      Account account=ensureAccount(session,accountKeyPair);
+      Login login=session.login(account.getLocation(), accountKeyPair);
+      Order order = account.newOrder()
+          .domains(domain)
+          .create();    
+      log.fine(order.getJSON().toString());
+      for (Authorization auth : order.getAuthorizations()) 
+      {
+        if (auth.getStatus() != Status.VALID) 
+        {
+          log.fine(auth.getJSON().toString());
+          TlsAlpn01Challenge challenge = auth.findChallenge(TlsAlpn01Challenge.class);
+          alpn01Identifier = auth.getIdentifier();
+          byte[] acmeValidation = challenge.getAcmeValidation();
+          alpn01KeyPair = KeyPairUtils.createKeyPair(2048);
+          alpn01Cert = CertificateUtils
+            .createTlsAlpn01Certificate(alpn01KeyPair,alpn01Identifier,acmeValidation);
+          pendingAlpn01Challenge=challenge;
+        }
+      }      
     }
     catch (AcmeException x)
     { throw new IOException("Error accessing account",x);
@@ -109,7 +156,22 @@ public class AcmeCertManager
 
   }
   
-  private Account ensureAccount(KeyPair accountKeypair)
+  @Override
+  public KeyManager decorateKeyManager(KeyManager keyManager)
+  {
+    if (keyManager instanceof X509ExtendedKeyManager)
+    { 
+      AcmeKeyManagerWrapper kmw 
+        =new AcmeKeyManagerWrapper((X509ExtendedKeyManager) keyManager);
+      kmw.addAlpn01Entry(alpn01Identifier,alpn01KeyPair,alpn01Cert);
+      return kmw;
+    }
+    else
+    { return keyManager;
+    }
+  }
+  
+  private Account ensureAccount(Session session,KeyPair accountKeyPair)
     throws AcmeException,IOException
   {
     if (accountURLResource==null)
@@ -118,11 +180,10 @@ public class AcmeCertManager
         .getParent().resolve(Path.create("account.url"));
     }
     
-    Session session=establishSession();
     Account account=new AccountBuilder()
         .addContact(accountContactURI)
         .agreeToTermsOfService()
-        .useKeyPair(accountKeypair)
+        .useKeyPair(accountKeyPair)
         .create(session);
     URL accountLocationUrl = account.getLocation();
     log.fine("Account URL: "+accountLocationUrl);
@@ -142,7 +203,7 @@ public class AcmeCertManager
     return session;
   }
   
-  private KeyPair ensureAccountKeypair()
+  private KeyPair ensureAccountKeyPair()
     throws IOException
           ,KeyStoreException
           ,CertificateException
@@ -163,7 +224,7 @@ public class AcmeCertManager
     }
     
     KeyStore ks = KeyStore.getInstance("pkcs12");
-    KeyPair accountKeypair;
+    KeyPair accountKeyPair=null;
     if (accountKeystoreResource.exists())
     { 
       try (InputStream in=accountKeystoreResource.getInputStream())
@@ -172,48 +233,72 @@ public class AcmeCertManager
       Key key=ks.getKey(accountKeyAlias,accountKeystorePassphrase.toCharArray());
       if (key instanceof PrivateKey) {
         // Get certificate of public key
-        Certificate cert = ks.getCertificate(accountKeyAlias);
+        X509Certificate cert = (X509Certificate) ks.getCertificate(accountKeyAlias);
+        Date expiryDate = cert.getNotAfter();
+        log.fine("Account certificate expires on "+new DateToString().toString(expiryDate));
+        boolean needsRenewal
+          =expiryDate.getTime()-new Date().getTime() < 86400000;
+        if (needsRenewal)
+        { log.fine("Account key needs to be renewed.");
+        }
+        else
+        {
+          // Get public key
+          PublicKey publicKey = cert.getPublicKey();
 
-        // Get public key
-        PublicKey publicKey = cert.getPublicKey();
-
-        // Return a key pair
-        accountKeypair=new KeyPair(publicKey, (PrivateKey) key);
-        log.fine("Read existing account key");
-        logKeyPair(accountKeypair);
+          // Return a key pair
+          accountKeyPair=new KeyPair(publicKey, (PrivateKey) key);
+          log.fine("Read existing account key");
+          logKeyPair(accountKeyPair);
+        }
+        
       }
       else
-      { 
-        throw new IllegalArgumentException
-         ("Alias "+accountKeyAlias+" is not a private key: "+key);
+      { log.warning("Can't use alias "+accountKeyAlias+" as it is not a private key: "+key);
       }
     }
-    else
-    { 
-      ks.load(null,accountKeystorePassphrase.toCharArray());
-      accountKeypair=generateAccountKeyPair();
-      X509Certificate pkcert
-        =CertificateUtils.createTestRootCertificate
-          ("CN="+subjectName
-          ,Instant.now()
-          ,Instant.now().plusSeconds(accountValidity * 86400)
-          ,accountKeypair
-          );
-      ks.setKeyEntry
-        (accountKeyAlias
-        ,accountKeypair.getPrivate()
-        ,accountKeystorePassphrase.toCharArray()
-        ,new X509Certificate[] { pkcert }
-        );
-      try (OutputStream out=accountKeystoreResource.getOutputStream())
-      { ks.store(out,accountKeystorePassphrase.toCharArray());
-      }
-      log.fine("Generated new account key");
-      logKeyPair(accountKeypair);
+    
+    if (accountKeyPair==null)
+    { accountKeyPair=establishNewAccountKeyPair();
     }
-    return accountKeypair;
+    return accountKeyPair;
   }
 
+  /**
+   * Create a new account keyPair and store it in a fresh keystore.
+   */
+  private KeyPair establishNewAccountKeyPair()
+    throws IOException
+      ,KeyStoreException
+      ,CertificateException
+      ,NoSuchAlgorithmException
+      ,UnrecoverableKeyException  
+  {
+    KeyStore ks = KeyStore.getInstance("pkcs12");
+    KeyPair accountKeyPair;
+    ks.load(null,accountKeystorePassphrase.toCharArray());
+    accountKeyPair=generateAccountKeyPair();
+    X509Certificate pkcert
+      =CertificateUtils.createTestRootCertificate
+        ("CN="+subjectName
+        ,Instant.now()
+        ,Instant.now().plusSeconds(accountValidity * 86400)
+        ,accountKeyPair
+        );
+    ks.setKeyEntry
+      (accountKeyAlias
+      ,accountKeyPair.getPrivate()
+      ,accountKeystorePassphrase.toCharArray()
+      ,new X509Certificate[] { pkcert }
+      );
+    try (OutputStream out=accountKeystoreResource.getOutputStream())
+    { ks.store(out,accountKeystorePassphrase.toCharArray());
+    }
+    log.fine("Generated new account key");
+    logKeyPair(accountKeyPair);
+    return accountKeyPair;
+  }
+  
   @Override
   public void setKeystoreInfo(
     Resource certKeystoreResource,
@@ -224,6 +309,20 @@ public class AcmeCertManager
     this.certKeystorePassphrase=certKeystorePassphrase;
     this.certAlias=certAlias;
     
+  }
+  
+  @Override
+  public void socketReady()
+  {
+    try
+    {
+      if (pendingAlpn01Challenge!=null)
+      { pendingAlpn01Challenge.trigger();
+      }
+    }
+    catch (AcmeException x)
+    { log.log(Level.WARNING,"Exception triggering ALPN01 challenge",x);
+    }
   }
   
 }
