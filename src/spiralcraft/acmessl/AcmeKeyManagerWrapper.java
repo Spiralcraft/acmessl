@@ -55,6 +55,7 @@ public class AcmeKeyManagerWrapper
   private String chooseServerAliasFromHandshakeSession(ExtendedSSLSession hs)
   {
     List<SNIServerName> sni = hs.getRequestedServerNames();
+    log.fine("HandshakeSession.protocol: "+hs.getProtocol());
     for (SNIServerName sn:sni)
     { 
       log.fine("Requested server "+sn);
