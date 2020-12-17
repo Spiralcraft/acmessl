@@ -33,6 +33,8 @@
             <acme:AcmeCertManager>
               <domain>test.spiralcraft.com
               </domain>
+              <organization>Spiralcraft, Inc.
+              </organization>
               <accountContactURI>mailto:dns@spiralcraft.com
               </accountContactURI>
             </acme:AcmeCertManager>
