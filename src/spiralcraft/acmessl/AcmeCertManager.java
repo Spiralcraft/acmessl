@@ -182,12 +182,34 @@ public class AcmeCertManager
           cert.writeCertificate(out);
           out.flush();
         }
+        importDomainCertChain(chain);
       }
     }
     catch (AcmeException x)
     { throw new IOException("Error accessing account",x);
     }
 
+  }
+  
+  private void importDomainCertChain(List<X509Certificate> chain) 
+    throws KeyStoreException
+          , IOException
+          , NoSuchAlgorithmException
+          , CertificateException, UnrecoverableKeyException
+  {
+    KeyStore ks = KeyStore.getInstance("pkcs12");
+    try (InputStream in=certKeystoreResource.getInputStream())
+    { ks.load(in,this.certKeystorePassphrase.toCharArray());
+    }
+    Key key=ks.getKey(certAlias,certKeystorePassphrase.toCharArray());
+    X509Certificate[] certArray=new X509Certificate[chain.size()];
+    chain.toArray(certArray);
+    ks.setKeyEntry
+      (certAlias, key, certKeystorePassphrase.toCharArray(), certArray);
+    try (OutputStream out=certKeystoreResource.getOutputStream())
+    { ks.store(out,certKeystorePassphrase.toCharArray());
+    }
+    log.fine("Imported cert chain into keystore");      
   }
   
   private byte[] prepareDomainCSR(String domain)
@@ -210,8 +232,12 @@ public class AcmeCertManager
     }
     
     
-    try (OutputStream out=csrResource.getOutputStream())
-    { csrb.write(new OutputStreamWriter(out));
+    try (OutputStreamWriter out
+          =new OutputStreamWriter(csrResource.getOutputStream())
+        )
+    { 
+      csrb.write(out);
+      out.flush();
     }
     return csr;
     
