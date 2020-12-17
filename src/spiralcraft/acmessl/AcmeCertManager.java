@@ -9,6 +9,7 @@ import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.Order;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.Status;
+import org.shredzone.acme4j.Certificate;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.util.CSRBuilder;
@@ -25,7 +26,6 @@ import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.net.URI;
 import java.net.URL;
-import java.security.cert.Certificate;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyPair;
@@ -40,6 +40,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.X509ExtendedKeyManager;
@@ -60,6 +61,7 @@ public class AcmeCertManager
   
   private Resource certKeystoreResource;
   private Resource csrResource;
+  private Resource certChainResource;
   private String certKeystorePassphrase;
   private String certAlias;
   private String subjectName="test.example.com";
@@ -162,7 +164,20 @@ public class AcmeCertManager
           log.fine("Sending CSR");
           order.execute(csr);
         }
-      }      
+      }
+      
+      if (order.getStatus()==Status.VALID)
+      { 
+        Certificate cert=order.getCertificate();
+        List<X509Certificate> chain = cert.getCertificateChain();
+        if (certChainResource==null)
+        { certChainResource
+           =certKeystoreResource.getParent().resolve(Path.create(domain+".chain.crt"));
+        }
+        try (OutputStream out = certChainResource.getOutputStream())
+        { cert.writeCertificate(new OutputStreamWriter(out));
+        }
+      }
     }
     catch (AcmeException x)
     { throw new IOException("Error accessing account",x);
