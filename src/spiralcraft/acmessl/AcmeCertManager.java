@@ -169,13 +169,18 @@ public class AcmeCertManager
       if (order.getStatus()==Status.VALID)
       { 
         Certificate cert=order.getCertificate();
+        log.fine("Got cert "+cert);
         List<X509Certificate> chain = cert.getCertificateChain();
         if (certChainResource==null)
         { certChainResource
            =certKeystoreResource.getParent().resolve(Path.create(domain+".chain.crt"));
         }
-        try (OutputStream out = certChainResource.getOutputStream())
-        { cert.writeCertificate(new OutputStreamWriter(out));
+        try (OutputStreamWriter out 
+              = new OutputStreamWriter(certChainResource.getOutputStream())
+            )
+        { 
+          cert.writeCertificate(out);
+          out.flush();
         }
       }
     }
