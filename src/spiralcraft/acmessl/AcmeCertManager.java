@@ -11,6 +11,7 @@ import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.Status;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.shredzone.acme4j.exception.AcmeException;
+import org.shredzone.acme4j.util.CSRBuilder;
 import org.shredzone.acme4j.util.CertificateUtils;
 
 import spiralcraft.log.ClassLog;
@@ -20,6 +21,7 @@ import spiralcraft.vfs.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.net.URI;
 import java.net.URL;
@@ -57,6 +59,7 @@ public class AcmeCertManager
   private String accountContactURI="mailto:acme@example.com";
   
   private Resource certKeystoreResource;
+  private Resource csrResource;
   private String certKeystorePassphrase;
   private String certAlias;
   private String subjectName="test.example.com";
@@ -65,6 +68,7 @@ public class AcmeCertManager
   private URI providerURI=URI.create("acme://letsencrypt.org/staging");
 
   private String domain;
+  private String organization;
   
   private TlsAlpn01Challenge pendingAlpn01Challenge;
   private Identifier alpn01Identifier;
@@ -94,6 +98,10 @@ public class AcmeCertManager
    */
   public void setDomain(String domain)
   { this.domain=domain;
+  }
+  
+  public void setOrganization(String organization)
+  { this.organization=organization;
   }
   
   public KeyPair generateAccountKeyPair()
@@ -148,12 +156,72 @@ public class AcmeCertManager
             .createTlsAlpn01Certificate(alpn01KeyPair,alpn01Identifier,acmeValidation);
           pendingAlpn01Challenge=challenge;
         }
+        else
+        { 
+          byte[] csr=prepareDomainCSR(domain);
+          log.fine("Sending CSR");
+          order.execute(csr);
+        }
       }      
     }
     catch (AcmeException x)
     { throw new IOException("Error accessing account",x);
     }
 
+  }
+  
+  private byte[] prepareDomainCSR(String domain)
+    throws IOException
+           , KeyStoreException
+           , NoSuchAlgorithmException
+           , CertificateException
+  {
+    KeyPair domainKeyPair=KeyPairUtils.createKeyPair(2048);
+    storeDomainKeyPair(domainKeyPair);
+    CSRBuilder csrb = new CSRBuilder();
+    csrb.addDomain(domain);
+    csrb.setOrganization(organization);
+    csrb.sign(domainKeyPair);
+    byte[] csr = csrb.getEncoded();
+    
+    if (csrResource==null)
+    { csrResource=this.certKeystoreResource.getParent()
+        .resolve(Path.create(domain+".csr"));
+    }
+    
+    
+    try (OutputStream out=csrResource.getOutputStream())
+    { csrb.write(new OutputStreamWriter(out));
+    }
+    return csr;
+    
+  }
+  
+  private void storeDomainKeyPair(KeyPair domainKeyPair) 
+    throws KeyStoreException
+         , NoSuchAlgorithmException
+         , CertificateException
+         , IOException
+  {
+    KeyStore ks = KeyStore.getInstance("pkcs12");
+    ks.load(null,certKeystorePassphrase.toCharArray());
+    X509Certificate pkcert
+      =CertificateUtils.createTestRootCertificate
+        ("CN="+domain+", O=\""+organization+"\""
+        ,Instant.now()
+        ,Instant.now().plusSeconds(accountValidity * 86400)
+        ,domainKeyPair
+        );
+    ks.setKeyEntry
+      (certAlias
+      ,domainKeyPair.getPrivate()
+      ,certKeystorePassphrase.toCharArray()
+      ,new X509Certificate[] { pkcert }
+      );
+    try (OutputStream out=certKeystoreResource.getOutputStream())
+    { ks.store(out,certKeystorePassphrase.toCharArray());
+    }
+    log.fine("Generated new account key");
   }
   
   @Override
