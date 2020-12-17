@@ -235,9 +235,7 @@ public class AcmeCertManager
     try (OutputStreamWriter out
           =new OutputStreamWriter(csrResource.getOutputStream())
         )
-    { 
-      csrb.write(out);
-      out.flush();
+    { csrb.write(out);
     }
     return csr;
     
