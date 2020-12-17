@@ -137,9 +137,9 @@ public class AcmeCertManager
       log.fine(order.getJSON().toString());
       for (Authorization auth : order.getAuthorizations()) 
       {
+        log.fine(auth.getJSON().toString());
         if (auth.getStatus() != Status.VALID) 
         {
-          log.fine(auth.getJSON().toString());
           TlsAlpn01Challenge challenge = auth.findChallenge(TlsAlpn01Challenge.class);
           alpn01Identifier = auth.getIdentifier();
           byte[] acmeValidation = challenge.getAcmeValidation();
