@@ -15,6 +15,7 @@ import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.util.CSRBuilder;
 import org.shredzone.acme4j.util.CertificateUtils;
 
+import spiralcraft.common.LifecycleException;
 import spiralcraft.log.ClassLog;
 import spiralcraft.log.Level;
 import spiralcraft.vfs.Resource;
@@ -56,7 +57,6 @@ public class AcmeCertManager
   
   private Resource accountKeystoreResource;
   private String accountKeystorePassphrase;
-  private Resource accountURLResource;
   private String accountContactURI="mailto:acme@example.com";
   
   private Resource certKeystoreResource;
@@ -76,6 +76,10 @@ public class AcmeCertManager
   private Identifier alpn01Identifier;
   private KeyPair alpn01KeyPair;
   private X509Certificate alpn01Cert;
+  
+  private Resource processStateResource;
+  private AcmeProcessState processState;
+
   
   public void setAccountKeystoreResource(Resource accountKeystoreResource)
   { this.accountKeystoreResource=accountKeystoreResource;
@@ -106,6 +110,33 @@ public class AcmeCertManager
   { this.organization=organization;
   }
   
+
+  private Resource resolveResource(String localName)
+    throws IOException
+  { return certKeystoreResource.getParent().resolve(Path.create(localName));
+  }
+  
+  @Override
+  public void start()
+    throws LifecycleException
+  { 
+    try
+    {
+      if (processStateResource==null)
+      { processStateResource=resolveResource("acmeProcessState.json");
+      }
+      processState=AcmeProcessState.resolve(processStateResource);
+    }
+    catch (IOException x)
+    { throw new LifecycleException("Error starting AcmeCertManager",x);
+    }
+  }
+  
+  @Override
+  public void stop()
+  {
+  }  
+
   public KeyPair generateAccountKeyPair()
     throws IOException
   {
@@ -140,7 +171,6 @@ public class AcmeCertManager
     {
       Session session=establishSession();
       Account account=ensureAccount(session,accountKeyPair);
-      Login login=session.login(account.getLocation(), accountKeyPair);
       Order order = account.newOrder()
           .domains(domain)
           .create();    
@@ -173,7 +203,7 @@ public class AcmeCertManager
         List<X509Certificate> chain = cert.getCertificateChain();
         if (certChainResource==null)
         { certChainResource
-           =certKeystoreResource.getParent().resolve(Path.create(domain+".chain.crt"));
+           =resolveResource(domain+".chain.crt");
         }
         try (OutputStreamWriter out 
               = new OutputStreamWriter(certChainResource.getOutputStream())
@@ -227,8 +257,7 @@ public class AcmeCertManager
     byte[] csr = csrb.getEncoded();
     
     if (csrResource==null)
-    { csrResource=this.certKeystoreResource.getParent()
-        .resolve(Path.create(domain+".csr"));
+    { csrResource=resolveResource(domain+".csr");
     }
     
     
@@ -286,23 +315,27 @@ public class AcmeCertManager
   private Account ensureAccount(Session session,KeyPair accountKeyPair)
     throws AcmeException,IOException
   {
-    if (accountURLResource==null)
-    { 
-      accountURLResource=certKeystoreResource
-        .getParent().resolve(Path.create("account.url"));
+    Account account;
+    if (processState.getStatus().compareTo(AcmeProcessStatus.AccountValid)<0)
+    {
+      account=new AccountBuilder()
+          .addContact(accountContactURI)
+          .agreeToTermsOfService()
+          .useKeyPair(accountKeyPair)
+          .create(session);
+      URL accountLocationUrl = account.getLocation();
+      processState.setAccountLocation(accountLocationUrl);
+      processState.advanceStatus(AcmeProcessStatus.AccountValid);
+      processState.store();
+      log.fine("Created new account");
     }
-    
-    Account account=new AccountBuilder()
-        .addContact(accountContactURI)
-        .agreeToTermsOfService()
-        .useKeyPair(accountKeyPair)
-        .create(session);
-    URL accountLocationUrl = account.getLocation();
-    log.fine("Account URL: "+accountLocationUrl);
-    try (OutputStream out=accountURLResource.getOutputStream())
+    else
     { 
-      out.write(accountLocationUrl.toString().getBytes("UTF8"));
-      out.flush();
+      Login login=session.login(processState.getAccountLocation(), accountKeyPair);
+      account=login.getAccount();
+      processState.advanceStatus(AcmeProcessStatus.AccountValid);
+      processState.store();
+      log.fine("Logged into existing account");
     }
     return account;
   }
@@ -324,8 +357,7 @@ public class AcmeCertManager
   {
     if (accountKeystoreResource==null)
     { 
-      accountKeystoreResource=certKeystoreResource
-        .getParent().resolve(Path.create("account.jks"));
+      accountKeystoreResource=resolveResource("account.jks");
     }
     log.fine("Account keystore resource: "+accountKeystoreResource);
 
@@ -350,6 +382,7 @@ public class AcmeCertManager
         log.fine("Account certificate expires on "+new DateToString().toString(expiryDate));
         boolean needsRenewal
           =expiryDate.getTime()-new Date().getTime() < 86400000;
+         
         if (needsRenewal)
         { log.fine("Account key needs to be renewed.");
         }
@@ -362,6 +395,8 @@ public class AcmeCertManager
           accountKeyPair=new KeyPair(publicKey, (PrivateKey) key);
           log.fine("Read existing account key");
           logKeyPair(accountKeyPair);
+          processState.advanceStatus(AcmeProcessStatus.AccountKeyValid);
+          processState.store();
         }
         
       }
@@ -406,6 +441,9 @@ public class AcmeCertManager
     try (OutputStream out=accountKeystoreResource.getOutputStream())
     { ks.store(out,accountKeystorePassphrase.toCharArray());
     }
+    processState.advanceStatus(AcmeProcessStatus.AccountKeyValid);
+    processState.store();
+
     log.fine("Generated new account key");
     logKeyPair(accountKeyPair);
     return accountKeyPair;

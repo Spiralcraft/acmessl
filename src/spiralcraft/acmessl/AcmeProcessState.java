@@ -1,0 +1,97 @@
+package spiralcraft.acmessl;
+
+import spiralcraft.vfs.Resource;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+
+import spiralcraft.json.FromJson;
+import spiralcraft.json.ToJson;
+import spiralcraft.lang.BindException;
+import spiralcraft.lang.reflect.BeanReflector;
+import spiralcraft.text.ParseException;
+
+/**
+ * Represents the current state of processing of a cert
+ * 
+ * @author mike
+ *
+ */
+public class AcmeProcessState
+{
+  public static final AcmeProcessState resolve(Resource backingStore)
+    throws IOException
+  { 
+    AcmeProcessState state=new AcmeProcessState(backingStore);
+    if (backingStore.exists())
+    { state.load();
+    }
+    return state;
+  }
+  
+  private final Resource backingStore;
+  private AcmeProcessStatus status;
+  private URL accountLocation;
+  
+  public AcmeProcessState(Resource backingStore)
+  { this.backingStore=backingStore; 
+  }
+
+  public AcmeProcessStatus getStatus()
+  { return this.status;
+  }
+  
+  public void setStatus(AcmeProcessStatus status)
+  { this.status=status;
+  }
+  
+  public void advanceStatus(AcmeProcessStatus status)
+  { 
+    if (this.status==null || this.status.compareTo(status)<0)
+    { this.status=status;
+    }
+  }
+  
+  public URL getAccountLocation()
+  { return accountLocation;
+  }
+  
+  public void setAccountLocation(URL accountLocation)
+  { this.accountLocation=accountLocation;
+  }
+  
+  
+  /**
+   * Load the Process state from the backing store or create a fresh one.
+   */
+  public void load()
+    throws IOException
+  { 
+    try (InputStream in=backingStore.getInputStream())
+    {
+      new FromJson<AcmeProcessState,InputStream>(AcmeProcessState.class)
+        .getInputStreamFn().evaluate(in, this);
+    }
+    catch (BindException x)
+    { throw new IOException(x);
+    }
+    catch (ParseException x)
+    { throw new IOException(x);
+    }
+  }
+  
+  public void store()
+    throws IOException
+  {
+    try (OutputStream out=backingStore.getOutputStream())
+    {
+      new ToJson<AcmeProcessState>(AcmeProcessState.class)
+        .getOutputStreamFn().evaluate(out,this);
+    }
+    catch (BindException x)
+    { throw new IOException(x);
+    }
+  }
+}

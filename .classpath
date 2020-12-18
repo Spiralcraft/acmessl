@@ -10,5 +10,6 @@
 	<classpathentry kind="lib" path="lib/acme4j-client.jar"/>
 	<classpathentry kind="lib" path="lib/acme4j-utils.jar"/>
 	<classpathentry kind="lib" path="lib/spiralcraft-pioneer.jar"/>
+	<classpathentry kind="lib" path="lib/spiralcraft-json.jar"/>
 	<classpathentry kind="output" path="out"/>
 </classpath>

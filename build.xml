@@ -12,6 +12,7 @@
   <path id="classpath">
     <pathelement location="lib/spiralcraft-core.jar"/>
     <pathelement location="lib/spiralcraft-pioneer.jar"/>
+    <pathelement location="lib/spiralcraft-json.jar"/>
     <pathelement location="lib/acme4j-client.jar"/>
     <pathelement location="lib/acme4j-utils.jar"/>
   </path>
