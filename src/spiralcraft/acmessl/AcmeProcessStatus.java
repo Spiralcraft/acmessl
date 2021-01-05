@@ -6,11 +6,12 @@ public enum AcmeProcessStatus
   Initial
   ,AccountKeyValid
   ,AccountValid
-  ,OrderSubmitted
+  ,OrderOpened
   ,ChallengeTriggered
-  ,AwaitingAuthorization
-  ,AwaitingOrderValidation
+  ,OrderValidated
+  ,OrderExecuted
   ,CertReceived
   ,CertOperational
+  ,CertRenewalRequired
 
 }

@@ -6,11 +6,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.util.Date;
 
 import spiralcraft.json.FromJson;
 import spiralcraft.json.ToJson;
 import spiralcraft.lang.BindException;
-import spiralcraft.lang.reflect.BeanReflector;
 import spiralcraft.text.ParseException;
 
 /**
@@ -32,8 +32,10 @@ public class AcmeProcessState
   }
   
   private final Resource backingStore;
-  private AcmeProcessStatus status;
+  private AcmeProcessStatus status=AcmeProcessStatus.Initial;
   private URL accountLocation;
+  private Date lastStatusUpdate;
+  private Date lastRenewalCheck;
   
   public AcmeProcessState(Resource backingStore)
   { this.backingStore=backingStore; 
@@ -60,6 +62,22 @@ public class AcmeProcessState
   
   public void setAccountLocation(URL accountLocation)
   { this.accountLocation=accountLocation;
+  }
+  
+  public Date getLastStatusUpdate()
+  { return lastStatusUpdate;
+  }
+  
+  public void setLastStatusUpdate(Date lastStatusUpdate)
+  { this.lastStatusUpdate=lastStatusUpdate;
+  }
+  
+  public Date getLastRenewalCheck()
+  { return lastRenewalCheck;
+  }
+  
+  public void setLastRenewalCheck(Date lastRenewalCheck)
+  { this.lastRenewalCheck=lastRenewalCheck;
   }
   
   
