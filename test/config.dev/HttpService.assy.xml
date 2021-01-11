@@ -37,8 +37,8 @@
               </organization>
               <accountContactURI>mailto:dns@spiralcraft.com
               </accountContactURI>
-              <logLeveL>FINE
-              </logLeveL>
+              <logLevel>FINE
+              </logLevel>
             </acme:AcmeCertManager>
           </certManager>
         </net:SecureServerSocketFactory>
