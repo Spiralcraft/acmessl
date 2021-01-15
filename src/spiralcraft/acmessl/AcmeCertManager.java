@@ -45,7 +45,9 @@ import javax.net.ssl.KeyManager;
 import javax.net.ssl.X509ExtendedKeyManager;
 
 import spiralcraft.pioneer.net.CertManager;
-import spiralcraft.util.IteratorUtil;
+import spiralcraft.time.Scheduler;
+import spiralcraft.time.Clock;
+
 import spiralcraft.util.Path;
 import spiralcraft.util.string.DateToString;
 
@@ -58,10 +60,10 @@ public class AcmeCertManager
   private String accountKeystorePassphrase;
   private String accountContactURI="mailto:acme@example.com";
   
-  private Resource certKeystoreResource;
+  private Resource httpsKeystoreResource;
   private Resource csrResource;
   private Resource certChainResource;
-  private String certKeystorePassphrase;
+  private String httpsKeystorePassphrase;
   private String certAlias;
   private String subjectName="test.example.com";
   private int accountValidity=365;
@@ -79,9 +81,15 @@ public class AcmeCertManager
   private Resource processStateResource;
   private AcmeProcessState processState;
 
+  private Login login;
   private Account account;
   private Order order;
-
+  private int renewalWindowDays=30;
+  private boolean testingAlwaysRenew;
+  
+  private int pollIntervalSeconds=3;
+  private int orderPollIntervalSeconds=3;
+  private boolean active;
   
   public void setAccountKeystoreResource(Resource accountKeystoreResource)
   { this.accountKeystoreResource=accountKeystoreResource;
@@ -97,6 +105,10 @@ public class AcmeCertManager
   
   public void setProviderURI(URI providerURI)
   { this.providerURI=providerURI;
+  }
+  
+  public void setTestingAlwaysRenew(boolean testingAlwaysRenew)
+  { this.testingAlwaysRenew=testingAlwaysRenew;
   }
   
   /**
@@ -116,9 +128,17 @@ public class AcmeCertManager
   { this.logLevel=logLevel;
   }
   
+  public void setRenewalWindowDays(int renewalWindowDays)
+  { this.renewalWindowDays=renewalWindowDays;
+  }
+  
+  public void setPollIntervalSeconds(int pollIntervalSeconds)
+  { this.pollIntervalSeconds=pollIntervalSeconds;
+  }
+  
   private Resource resolveResource(String localName)
     throws IOException
-  { return certKeystoreResource.getParent().resolve(Path.create(localName));
+  { return httpsKeystoreResource.getParent().resolve(Path.create(localName));
   }
   
   @Override
@@ -135,14 +155,59 @@ public class AcmeCertManager
     catch (IOException x)
     { throw new LifecycleException("Error starting AcmeCertManager",x);
     }
+    this.active=true;
+    new AcmePoller().start();
   }
   
   @Override
   public void stop()
-  {
+  { this.active=false;
   }  
 
-  public KeyPair generateAccountKeyPair()
+  private void update() 
+  {
+    long time=Clock.instance().approxTimeMillis();
+    if (processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
+       || processState.getStatus()==AcmeProcessStatus.OrderValidated
+       || processState.getStatus()==AcmeProcessStatus.OrderExecuted
+       )
+    {
+      if (processState.getNextOrderPollTime()==null 
+        || processState.getNextOrderPollTime().getTime()<time
+        )
+      { 
+        log.fine("Checking order state in status "+processState.getStatus());
+        completeRenewalProcess();
+        processState.setNextOrderPollTime(new Date(time+orderPollIntervalSeconds*1000));
+        try
+        { processState.store();
+        }
+        catch (IOException x)
+        { log.log(Level.WARNING,"Error persisting process state",x);
+        }
+      }
+    }      
+    // Check to see if we're waiting for a verification or an order status ready
+    //   ChallengeTriggered
+    //   OrderValidated / OrderExecuted
+    //     update nextOrderCheckTime
+    
+    if (processState.getStatus()==AcmeProcessStatus.CertOperational)
+    { 
+      try
+      { checkAndInitiateReorder();
+      }
+      catch (Exception x)
+      { log.log(Level.WARNING,"Error checking certificate status",x);
+      }
+    }
+    
+    if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
+    { triggerChallenges();
+    }
+  }
+  
+  private KeyPair generateAccountKeyPair()
     throws IOException
   {
     KeyPair accountKeyPair = KeyPairUtils.createKeyPair(2048);
@@ -177,25 +242,38 @@ public class AcmeCertManager
     try
     {
       Session session=establishSession();
-      account=ensureAccount(session,accountKeyPair);
-      checkExistingCertStatus();
+      login=ensureAccount(session,accountKeyPair);
+      account=login.getAccount();
       
-      if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
-      { ensureOrder();
-      }
-      
-      if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
-      { processAuthorizations();
-      }
+      checkAndInitiateReorder();
     }
     catch (AcmeException x)
     { throw new IOException("Error running ACME process",x);
     }
       
-    completeRenewalProcess();
 
   }
 
+  private void checkAndInitiateReorder()
+    throws AcmeException
+          ,IOException
+          ,KeyStoreException
+          ,CertificateException
+          ,NoSuchAlgorithmException
+          ,UnrecoverableKeyException
+  {
+    checkExistingCertStatus();
+    
+    if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
+    { ensureOrder();
+    }
+    
+    if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
+    { processAuthorizations();
+    }
+  
+  }
+  
   /**
    * Polled to complete the renewal process after the order status changes
    *   to valid.
@@ -204,17 +282,29 @@ public class AcmeCertManager
   {
     try
     {
-      if (processState.getStatus()==AcmeProcessStatus.OrderValidated)
-      { sendCSR();
-      }
+      Status status=order.getStatus();
       
+      if (processState.getStatus()==AcmeProcessStatus.OrderValidated)
+      { 
+        if (status==Status.READY)
+        { sendCSR();
+        }
+        else if (status==Status.PROCESSING || status==Status.VALID)
+        { 
+          processState.setStatus(AcmeProcessStatus.OrderExecuted);
+          processState.store();
+        }
+        status=order.getStatus();
+      }
       
       if (processState.getStatus()==AcmeProcessStatus.OrderExecuted)
       {
-        if (order.getStatus()==Status.VALID)
+        if (status==Status.VALID)
         { finalizeOrder();
         }
-      
+        else if (status==Status.PROCESSING)
+        { log.fine("Order is still processing. Polling until valid");
+        }
       
       }
       
@@ -320,7 +410,9 @@ public class AcmeCertManager
     throws KeyStoreException
     , NoSuchAlgorithmException
     , CertificateException
-    , IOException, AcmeException
+    , IOException
+    , AcmeException
+    , UnrecoverableKeyException
   {
     byte[] csr=prepareDomainCSR(domain);
     if (logLevel.isFine())
@@ -334,24 +426,20 @@ public class AcmeCertManager
   /**
    * Ensure that theres an open order or we create one for our domain
    * @throws AcmeException
+   * @throws IOException 
    */
-  private void ensureOrder() throws AcmeException
+  private void ensureOrder() 
+    throws AcmeException
+         , IOException
   {
-    Order order=null;
-
-    // An order is identified by domains.
-    // We'll use out main domain if there are multiple orders
-    // Perhaps we should evaluate order status?
-    
-    for (Order anorder: IteratorUtil.<Order>toList(account.getOrders()))
-    {
-      log.fine("Order "+anorder.getJSON().toString());
-      for (Identifier identifier: anorder.getIdentifiers())
+    if (processState.getOrderLoc()!=null)
+    { 
+      order=login.bindOrder(processState.getOrderLoc());
+      if (order!=null)
       { 
-        if (identifier.getDomain().equals(domain))
-        { order=anorder;
+        if (logLevel.isFine())
+        { log.fine("Existing order found for "+processState.getOrderLoc());
         }
-        log.fine("Identifier "+identifier.getDomain());
       }
     }
     
@@ -360,13 +448,74 @@ public class AcmeCertManager
       order = account.newOrder()
         .domains(domain)
         .create();
+      processState.setOrderLoc(order.getLocation());
+      if (logLevel.isFine())
+      { log.fine("Created new order");
+      }
     }
     log.fine("Using order "+order.getJSON().toString());
     processState.setStatus(AcmeProcessStatus.OrderOpened);
+    processState.store();
   }
   
-  private void checkExistingCertStatus()
+  private void checkExistingCertStatus() 
+      throws KeyStoreException
+            , NoSuchAlgorithmException
+            , CertificateException
+            , IOException
+  { 
+    KeyStore ks = readHttpsKeystore();
+    X509Certificate cert = (X509Certificate) ks.getCertificate(certAlias);
+    boolean inRenewalWindow=false;
+    if (cert==null)
+    { log.info("No certificate associated with alias '"+certAlias+"'");
+    }
+    else
+    {
+      Date expiryDate = cert.getNotAfter();
+      if (logLevel.isInfo())
+      { log.info("HTTPS certificate expires on "+new DateToString().toString(expiryDate));
+      }
+      inRenewalWindow
+        =expiryDate.getTime()-new Date().getTime() < (renewalWindowDays * 86400000);
+      if (inRenewalWindow)
+      { 
+        if (logLevel.isInfo())
+        { log.info("HTTPS certificate within "+renewalWindowDays+" day renewal window");
+        }
+      }
+    }
+    if (testingAlwaysRenew)
+    { log.fine("Triggering renewal because testingAlwaysRenew==true");
+    }
+    if (inRenewalWindow || cert==null || testingAlwaysRenew)
+    {  
+      processState.setStatus(AcmeProcessStatus.CertRenewalRequired);
+      processState.store();
+    }
+    else
+    { 
+      if (logLevel.isInfo())
+      { log.info("HTTPS certificate is valid and operational");
+      }
+      processState.setStatus(AcmeProcessStatus.CertOperational);
+      processState.store();
+    
+    }
+    
+  }
+  
+  private KeyStore readHttpsKeystore() 
+      throws KeyStoreException
+        , IOException
+        , NoSuchAlgorithmException
+        , CertificateException
   {
+    KeyStore ks = KeyStore.getInstance("pkcs12");
+    try (InputStream in=httpsKeystoreResource.getInputStream())
+    { ks.load(in,this.httpsKeystorePassphrase.toCharArray());
+    }
+    return ks;
   }
   
   /**
@@ -383,22 +532,29 @@ public class AcmeCertManager
     throws KeyStoreException
           , IOException
           , NoSuchAlgorithmException
-          , CertificateException, UnrecoverableKeyException
+          , CertificateException
+          , UnrecoverableKeyException
   {
-    KeyStore ks = KeyStore.getInstance("pkcs12");
-    try (InputStream in=certKeystoreResource.getInputStream())
-    { ks.load(in,this.certKeystorePassphrase.toCharArray());
-    }
-    Key key=ks.getKey(certAlias,certKeystorePassphrase.toCharArray());
+    KeyStore ks = readHttpsKeystore();
+    Key key=ks.getKey(certAlias,httpsKeystorePassphrase.toCharArray());
     X509Certificate[] certArray=new X509Certificate[chain.size()];
     chain.toArray(certArray);
     ks.setKeyEntry
-      (certAlias, key, certKeystorePassphrase.toCharArray(), certArray);
-    try (OutputStream out=certKeystoreResource.getOutputStream())
-    { ks.store(out,certKeystorePassphrase.toCharArray());
+      (certAlias, key, httpsKeystorePassphrase.toCharArray(), certArray);
+    try (OutputStream out=httpsKeystoreResource.getOutputStream())
+    { ks.store(out,httpsKeystorePassphrase.toCharArray());
     }
-    log.fine("Imported cert chain into keystore");      
+    processState.setStatus(AcmeProcessStatus.CertOperational);
+    processState.store();
+
+    if (logLevel.isInfo())
+    { log.fine("Imported cert chain into keystore");
+    }
+    // TODO: Tell socket we need to reload the cert, or just supply it to
+    //       our custom KeyManager
   }
+
+
   
   /**
    * Prepare a new CSR and store it in a file
@@ -415,9 +571,10 @@ public class AcmeCertManager
            , KeyStoreException
            , NoSuchAlgorithmException
            , CertificateException
+           , UnrecoverableKeyException
   {
-    KeyPair domainKeyPair=KeyPairUtils.createKeyPair(2048);
-    storeDomainKeyPair(domainKeyPair);
+    KeyPair domainKeyPair = ensureDomainKeyPair();
+
     CSRBuilder csrb = new CSRBuilder();
     csrb.addDomain(domain);
     csrb.setOrganization(organization);
@@ -434,10 +591,53 @@ public class AcmeCertManager
         )
     { csrb.write(out);
     }
+    
+    if (logLevel.isFine())
+    { 
+      StringWriter out=new StringWriter();
+      csrb.write(out);
+      out.close();
+      log.fine("Generated CSR: "+out.toString());
+    }
     return csr;
     
   }
   
+
+  private KeyPair ensureDomainKeyPair() 
+        throws KeyStoreException
+             , NoSuchAlgorithmException
+             , CertificateException
+             , IOException
+             , UnrecoverableKeyException
+  {
+    KeyPair domainKeyPair=null;
+    if (httpsKeystoreResource.exists())
+    {
+      KeyStore keyStore=readHttpsKeystore();
+      PrivateKey privateKey=(PrivateKey) keyStore.getKey(certAlias,httpsKeystorePassphrase.toCharArray());
+      X509Certificate cert=(X509Certificate) keyStore.getCertificate(certAlias);
+      if (privateKey!=null && cert!=null)
+      { 
+        domainKeyPair=new KeyPair(cert.getPublicKey(),privateKey);
+        if (logLevel.isInfo())
+        { log.info("Using existing keypair for alias '"+certAlias+"'");
+        }
+      }
+      
+    }
+    
+    if (domainKeyPair==null)
+    {
+      if (logLevel.isInfo())
+      { log.info("Generating new keypair for alias '"+certAlias+"'");
+      }
+      domainKeyPair=KeyPairUtils.createKeyPair(2048);
+      storeDomainKeyPair(domainKeyPair);
+    }
+    return domainKeyPair;
+  }
+    
   /**
    * Write the domain keypair to a self-signed entry in a new keystore
    * 
@@ -454,7 +654,7 @@ public class AcmeCertManager
          , IOException
   {
     KeyStore ks = KeyStore.getInstance("pkcs12");
-    ks.load(null,certKeystorePassphrase.toCharArray());
+    ks.load(null,httpsKeystorePassphrase.toCharArray());
     X509Certificate pkcert
       =CertificateUtils.createTestRootCertificate
         ("CN="+domain+", O=\""+organization+"\""
@@ -465,11 +665,11 @@ public class AcmeCertManager
     ks.setKeyEntry
       (certAlias
       ,domainKeyPair.getPrivate()
-      ,certKeystorePassphrase.toCharArray()
+      ,httpsKeystorePassphrase.toCharArray()
       ,new X509Certificate[] { pkcert }
       );
-    try (OutputStream out=certKeystoreResource.getOutputStream())
-    { ks.store(out,certKeystorePassphrase.toCharArray());
+    try (OutputStream out=httpsKeystoreResource.getOutputStream())
+    { ks.store(out,httpsKeystorePassphrase.toCharArray());
     }
     log.fine("Generated new account key");
   }
@@ -503,35 +703,34 @@ public class AcmeCertManager
    * @throws AcmeException
    * @throws IOException
    */
-  private Account ensureAccount(Session session,KeyPair accountKeyPair)
+  private Login ensureAccount(Session session,KeyPair accountKeyPair)
     throws AcmeException,IOException
   {
-    // TODO: Login first if we have info. If no info or login fails, create an
-    //   account.
-    
-    Account account;
+    Login login=null;
     if (processState.getStatus().compareTo(AcmeProcessStatus.AccountValid)<0)
     {
-      account=new AccountBuilder()
+      login=new AccountBuilder()
           .addContact(accountContactURI)
           .agreeToTermsOfService()
           .useKeyPair(accountKeyPair)
-          .create(session);
+          .createLogin(session);
+      Account account=login.getAccount();
       URL accountLocationUrl = account.getLocation();
       processState.setAccountLocation(accountLocationUrl);
       processState.advanceStatus(AcmeProcessStatus.AccountValid);
       processState.store();
       log.fine("Created new account");
     }
-    else
-    { 
-      Login login=session.login(processState.getAccountLocation(), accountKeyPair);
+    else if (processState.getAccountLocation()!=null)
+    {
+      login=session.login(processState.getAccountLocation(), accountKeyPair);
       account=login.getAccount();
       processState.advanceStatus(AcmeProcessStatus.AccountValid);
       processState.store();
       log.fine("Logged into existing account");
     }
-    return account;
+    return login;
+    
   }
   
   /**
@@ -574,7 +773,7 @@ public class AcmeCertManager
     if (accountKeystorePassphrase==null)
     { 
       accountKeystorePassphrase=
-        (certKeystorePassphrase!=null?certKeystorePassphrase:"");
+        (httpsKeystorePassphrase!=null?httpsKeystorePassphrase:"");
     }
     
     KeyStore ks = KeyStore.getInstance("pkcs12");
@@ -589,12 +788,17 @@ public class AcmeCertManager
         // Get certificate of public key
         X509Certificate cert = (X509Certificate) ks.getCertificate(accountKeyAlias);
         Date expiryDate = cert.getNotAfter();
-        log.fine("Account certificate expires on "+new DateToString().toString(expiryDate));
+        if (logLevel.isInfo())
+        { log.fine("Account certificate expires on "+new DateToString().toString(expiryDate));
+        }
         boolean needsRenewal
           =expiryDate.getTime()-new Date().getTime() < 86400000;
          
         if (needsRenewal)
-        { log.fine("Account key needs to be renewed.");
+        { 
+          if (logLevel.isInfo())
+          { log.fine("Account key needs to be renewed.");
+          }
         }
         else
         {
@@ -603,8 +807,11 @@ public class AcmeCertManager
 
           // Return a key pair
           accountKeyPair=new KeyPair(publicKey, (PrivateKey) key);
-          log.fine("Read existing account key");
-          logKeyPair(accountKeyPair);
+          if (logLevel.isFine())
+          {
+            log.fine("Read existing account key");
+            logKeyPair(accountKeyPair);
+          }
           processState.advanceStatus(AcmeProcessStatus.AccountKeyValid);
           processState.store();
         }
@@ -666,12 +873,12 @@ public class AcmeCertManager
    */
   @Override
   public void setKeystoreInfo(
-    Resource certKeystoreResource,
-    String certKeystorePassphrase,
+    Resource httpsKeystoreResource,
+    String httpsKeystorePassphrase,
     String certAlias)
   {
-    this.certKeystoreResource=certKeystoreResource;
-    this.certKeystorePassphrase=certKeystorePassphrase;
+    this.httpsKeystoreResource=httpsKeystoreResource;
+    this.httpsKeystorePassphrase=httpsKeystorePassphrase;
     this.certAlias=certAlias;
     
   }
@@ -686,6 +893,11 @@ public class AcmeCertManager
     if (logLevel.isFine())
     { log.fine("Socket ready");
     }
+    triggerChallenges();
+  }
+
+  public void triggerChallenges()
+  {
     try
     {
       if (pendingAlpn01Challenge!=null)
@@ -706,4 +918,29 @@ public class AcmeCertManager
     }
   }
   
+  class AcmePoller
+    implements Runnable
+  {
+    public void start()
+    { Scheduler.instance().scheduleIn(this, pollIntervalSeconds * 1000);
+    }
+    
+    @Override
+    public void run()
+    { 
+      if (!active)
+      { return;
+      }
+      try
+      { update();
+      }
+      catch (Exception x)
+      { log.log(Level.WARNING,"Error running ACME polling cycle",x); 
+      }
+      finally
+      { Scheduler.instance().scheduleIn(this, pollIntervalSeconds * 1000);
+      }
+    }
+  }
 }
+

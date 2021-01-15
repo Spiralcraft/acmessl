@@ -36,6 +36,8 @@ public class AcmeProcessState
   private URL accountLocation;
   private Date lastStatusUpdate;
   private Date lastRenewalCheck;
+  private URL orderLoc;
+  private Date nextOrderPollTime;
   
   public AcmeProcessState(Resource backingStore)
   { this.backingStore=backingStore; 
@@ -80,6 +82,21 @@ public class AcmeProcessState
   { this.lastRenewalCheck=lastRenewalCheck;
   }
   
+  public URL getOrderLoc()
+  { return orderLoc;
+  }
+  
+  public void setOrderLoc(URL orderLoc)
+  { this.orderLoc=orderLoc;
+  }
+  
+  public Date getNextOrderPollTime()
+  { return nextOrderPollTime;
+  }
+  
+  public void setNextOrderPollTime(Date d)
+  { this.nextOrderPollTime=d;
+  }
   
   /**
    * Load the Process state from the backing store or create a fresh one.

@@ -10,7 +10,6 @@ public enum AcmeProcessStatus
   ,ChallengeTriggered
   ,OrderValidated
   ,OrderExecuted
-  ,CertReceived
   ,CertOperational
   ,CertRenewalRequired
 

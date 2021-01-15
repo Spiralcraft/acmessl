@@ -39,6 +39,8 @@
               </accountContactURI>
               <logLevel>FINE
               </logLevel>
+              <testingAlwaysRenew>true
+              </testingAlwaysRenew>
             </acme:AcmeCertManager>
           </certManager>
         </net:SecureServerSocketFactory>
