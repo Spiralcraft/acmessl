@@ -507,26 +507,29 @@ public class AcmeCertManager
             , CertificateException
             , IOException
   { 
-    
-    KeyStore ks = readHttpsKeystore();
-    X509Certificate cert = (X509Certificate) ks.getCertificate(certAlias);
-    boolean inRenewalWindow=false;
-    if (cert==null)
-    { log.info("No certificate associated with alias '"+certAlias+"'");
-    }
-    else
+    X509Certificate cert = null;
+    boolean inRenewalWindow = false;
+    if (httpsKeystoreResource.exists())
     {
-      Date expiryDate = cert.getNotAfter();
-      if (logLevel.isInfo())
-      { log.info("HTTPS certificate expires on "+new DateToString().toString(expiryDate));
+      KeyStore ks = readHttpsKeystore();
+      cert = (X509Certificate) ks.getCertificate(certAlias);
+      if (cert==null)
+      { log.info("No certificate associated with alias '"+certAlias+"'");
       }
-      this.renewalWindowStartTime=expiryDate.getTime() - (renewalWindowDays * 86400000);
-      inRenewalWindow
-        =Clock.instance().approxTimeMillis() >= this.renewalWindowStartTime;
-      if (inRenewalWindow)
-      { 
+      else
+      {
+        Date expiryDate = cert.getNotAfter();
         if (logLevel.isInfo())
-        { log.info("HTTPS certificate within "+renewalWindowDays+" day renewal window");
+        { log.info("HTTPS certificate expires on "+new DateToString().toString(expiryDate));
+        }
+        this.renewalWindowStartTime=expiryDate.getTime() - (renewalWindowDays * 86400000);
+        inRenewalWindow
+          =Clock.instance().approxTimeMillis() >= this.renewalWindowStartTime;
+        if (inRenewalWindow)
+        { 
+          if (logLevel.isInfo())
+          { log.info("HTTPS certificate within "+renewalWindowDays+" day renewal window");
+          }
         }
       }
     }
