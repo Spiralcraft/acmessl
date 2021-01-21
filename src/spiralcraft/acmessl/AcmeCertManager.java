@@ -287,7 +287,9 @@ public class AcmeCertManager
   {
 
     if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
-    { ensureOrder();
+    { 
+      ensureDomainKeyPair();
+      ensureOrder();
     }
     
     if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
