@@ -90,6 +90,8 @@ public class AcmeCertManager
   private int pollIntervalSeconds=3;
   private int orderPollIntervalSeconds=3;
   private boolean active;
+  private long httpsKeystoreTimestamp;
+  private long renewalWindowStartTime;
   
   public void setAccountKeystoreResource(Resource accountKeystoreResource)
   { this.accountKeystoreResource=accountKeystoreResource;
@@ -192,14 +194,30 @@ public class AcmeCertManager
     //   OrderValidated / OrderExecuted
     //     update nextOrderCheckTime
     
-    if (processState.getStatus()==AcmeProcessStatus.CertOperational)
+    try
+    { 
+      if (processState.getStatus()==AcmeProcessStatus.CertOperational
+          && (httpsKeystoreNeedsCheck()
+              || couldBeInKeyRenewalWindow()
+              )
+          )
+       { checkExistingCertStatus();
+       }
+    }
+    catch (Exception x)
+    { log.log(Level.WARNING,"Error checking certificate status",x);
+    }
+    
+
+    if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
     { 
       try
-      { checkAndInitiateReorder();
+      { initiateReorder();
       }
       catch (Exception x)
-      { log.log(Level.WARNING,"Error checking certificate status",x);
+      { log.log(Level.WARNING,"Error initiating cert reorder",x);
       }
+      
     }
     
     if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
@@ -245,7 +263,11 @@ public class AcmeCertManager
       login=ensureAccount(session,accountKeyPair);
       account=login.getAccount();
       
-      checkAndInitiateReorder();
+      checkExistingCertStatus();
+      
+      if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
+      { initiateReorder();
+      } 
     }
     catch (AcmeException x)
     { throw new IOException("Error running ACME process",x);
@@ -254,16 +276,16 @@ public class AcmeCertManager
 
   }
 
-  private void checkAndInitiateReorder()
+  
+  private void initiateReorder()
     throws AcmeException
-          ,IOException
-          ,KeyStoreException
-          ,CertificateException
-          ,NoSuchAlgorithmException
-          ,UnrecoverableKeyException
+    ,IOException
+    ,KeyStoreException
+    ,CertificateException
+    ,NoSuchAlgorithmException
+    ,UnrecoverableKeyException
   {
-    checkExistingCertStatus();
-    
+
     if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
     { ensureOrder();
     }
@@ -271,8 +293,8 @@ public class AcmeCertManager
     if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
     { processAuthorizations();
     }
-  
   }
+  
   
   /**
    * Polled to complete the renewal process after the order status changes
@@ -458,12 +480,34 @@ public class AcmeCertManager
     processState.store();
   }
   
+  /**
+   * Indicate whether the https keystore may have changed since we last checked it 
+   */
+  private boolean httpsKeystoreNeedsCheck()
+    throws IOException
+  {
+    return httpsKeystoreTimestamp==0
+        || !httpsKeystoreResource.exists()
+        || httpsKeystoreResource.getLastModified()!=httpsKeystoreTimestamp;
+  }
+  
+  /**
+   * Indicate whether we're in the key renewal window or we don't know what it
+   *   is yet.
+   */
+  private boolean couldBeInKeyRenewalWindow()
+  { 
+    return Clock.instance().approxTimeMillis()>=this.renewalWindowStartTime
+      || testingAlwaysRenew;
+  }
+  
   private void checkExistingCertStatus() 
       throws KeyStoreException
             , NoSuchAlgorithmException
             , CertificateException
             , IOException
   { 
+    
     KeyStore ks = readHttpsKeystore();
     X509Certificate cert = (X509Certificate) ks.getCertificate(certAlias);
     boolean inRenewalWindow=false;
@@ -476,8 +520,9 @@ public class AcmeCertManager
       if (logLevel.isInfo())
       { log.info("HTTPS certificate expires on "+new DateToString().toString(expiryDate));
       }
+      this.renewalWindowStartTime=expiryDate.getTime() - (renewalWindowDays * 86400000);
       inRenewalWindow
-        =expiryDate.getTime()-new Date().getTime() < (renewalWindowDays * 86400000);
+        =Clock.instance().approxTimeMillis() >= this.renewalWindowStartTime;
       if (inRenewalWindow)
       { 
         if (logLevel.isInfo())
@@ -485,11 +530,12 @@ public class AcmeCertManager
         }
       }
     }
+    
     if (testingAlwaysRenew)
     { log.fine("Triggering renewal because testingAlwaysRenew==true");
     }
     if (inRenewalWindow || cert==null || testingAlwaysRenew)
-    {  
+    { 
       processState.setStatus(AcmeProcessStatus.CertRenewalRequired);
       processState.store();
     }
@@ -513,7 +559,9 @@ public class AcmeCertManager
   {
     KeyStore ks = KeyStore.getInstance("pkcs12");
     try (InputStream in=httpsKeystoreResource.getInputStream())
-    { ks.load(in,this.httpsKeystorePassphrase.toCharArray());
+    { 
+      ks.load(in,this.httpsKeystorePassphrase.toCharArray());
+      this.httpsKeystoreTimestamp=httpsKeystoreResource.getLastModified();
     }
     return ks;
   }
