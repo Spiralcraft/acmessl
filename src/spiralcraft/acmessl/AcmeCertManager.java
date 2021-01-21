@@ -307,7 +307,9 @@ public class AcmeCertManager
     try
     {
       Status status=order.getStatus();
-      
+      if (logLevel.isFine())
+      { log.fine("Order status: "+order.getStatus());
+      }
       if (processState.getStatus()==AcmeProcessStatus.OrderValidated)
       { 
         if (status==Status.READY)
