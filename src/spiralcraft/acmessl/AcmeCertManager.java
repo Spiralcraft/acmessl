@@ -469,7 +469,20 @@ public class AcmeCertManager
         }
       }
     }
+    Status orderStatus=order!=null?order.getStatus():null;
     
+    // Make sure the existing order wasn't executed against a previous CSR/keypair
+    if (processState.getStatus().compareTo(AcmeProcessStatus.OrderExecuted)<1
+        && (orderStatus==Status.VALID
+            || orderStatus==Status.PROCESSING
+            || orderStatus==Status.INVALID
+           )
+       )
+    { 
+      log.fine("Not using existing order- it was executed against a prior CSR/KEY");
+      order=null;
+    }
+        
     if (order==null)
     {
       order = account.newOrder()
