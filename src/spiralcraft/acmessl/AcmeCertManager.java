@@ -32,6 +32,7 @@ import java.security.KeyPair;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
+import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.UnrecoverableKeyException;
@@ -505,6 +506,21 @@ public class AcmeCertManager
       || testingAlwaysRenew;
   }
   
+  private boolean isSelfSigned(X509Certificate cert)
+  {
+    Principal issuerDN=cert.getIssuerDN();
+    Principal subjectDN=cert.getSubjectDN();
+    if (logLevel.isFine())
+    { log.fine("Issuer: "+issuerDN.getName()+"  Subject: "+subjectDN.getName());
+    }
+    if (issuerDN.equals(subjectDN))
+    { 
+      log.fine("Self-signed cert");
+      return true;
+    }
+    return false;
+  }
+  
   private void checkExistingCertStatus() 
       throws KeyStoreException
             , NoSuchAlgorithmException
@@ -513,12 +529,16 @@ public class AcmeCertManager
   { 
     X509Certificate cert = null;
     boolean inRenewalWindow = false;
+    boolean selfSigned = false;
     if (httpsKeystoreResource.exists())
     {
       KeyStore ks = readHttpsKeystore();
       cert = (X509Certificate) ks.getCertificate(certAlias);
       if (cert==null)
       { log.info("No certificate associated with alias '"+certAlias+"'");
+      }
+      else if (isSelfSigned(cert))
+      { selfSigned=true;
       }
       else
       {
@@ -541,7 +561,7 @@ public class AcmeCertManager
     if (testingAlwaysRenew)
     { log.fine("Triggering renewal because testingAlwaysRenew==true");
     }
-    if (inRenewalWindow || cert==null || testingAlwaysRenew)
+    if (selfSigned || inRenewalWindow || cert==null || testingAlwaysRenew)
     { 
       processState.setStatus(AcmeProcessStatus.CertRenewalRequired);
       processState.store();
