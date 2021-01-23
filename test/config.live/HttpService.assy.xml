@@ -1,0 +1,52 @@
+<base:HttpService
+  xmlns:base="context://package-base"
+  xmlns:net="class:/spiralcraft/pioneer/net"
+  xmlns:acme="class:/spiralcraft/acmessl/"
+  >
+  <listeners>
+    <net:Listener>
+
+      <port>80
+      </port>
+
+    </net:Listener>
+    <net:Listener>
+
+      <port>443
+      </port>
+      
+      <serverSocketFactory>
+        <net:SecureServerSocketFactory>
+          <logLevel>FINE
+          </logLevel>
+          
+          <keystoreResource>context://config/cert/test.spiralcraft.com.jks
+          </keystoreResource>
+      
+          <keyAlias>test.spiralcraft.com
+          </keyAlias>
+      
+          <passphrase>real!password
+          </passphrase>                
+          
+          <certManager>
+            <acme:AcmeCertManager>
+              <domain>test.spiralcraft.com
+              </domain>
+              <organization>Spiralcraft, Inc.
+              </organization>
+              <accountContactURI>mailto:dns@spiralcraft.com
+              </accountContactURI>
+              <providerURI>https://acme-v02.api.letsencrypt.org/directory
+              </providerURI>
+              <logLevel>FINE
+              </logLevel>
+            </acme:AcmeCertManager>
+          </certManager>
+        </net:SecureServerSocketFactory>
+      </serverSocketFactory>
+
+    </net:Listener>        
+  </listeners>
+  
+</base:HttpService>
