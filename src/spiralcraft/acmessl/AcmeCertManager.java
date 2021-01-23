@@ -313,7 +313,9 @@ public class AcmeCertManager
       if (logLevel.isFine())
       { log.fine("Order status: "+order.getStatus());
       }
-      if (processState.getStatus()==AcmeProcessStatus.OrderValidated)
+      if (processState.getStatus()==AcmeProcessStatus.OrderValidated
+          || processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
+          )
       { 
         if (status==Status.READY)
         { sendCSR();
@@ -323,6 +325,7 @@ public class AcmeCertManager
           processState.setStatus(AcmeProcessStatus.OrderExecuted);
           processState.store();
         }
+        order.update();
         status=order.getStatus();
       }
       
