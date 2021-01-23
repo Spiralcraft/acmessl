@@ -472,7 +472,9 @@ public class AcmeCertManager
     Status orderStatus=order!=null?order.getStatus():null;
     
     // Make sure the existing order wasn't executed against a previous CSR/keypair
-    if (processState.getStatus().compareTo(AcmeProcessStatus.OrderExecuted)<1
+    if (   (processState.getStatus().compareTo(AcmeProcessStatus.OrderExecuted)<1
+           || processState.getStatus()==AcmeProcessStatus.CertRenewalRequired
+           )
         && (orderStatus==Status.VALID
             || orderStatus==Status.PROCESSING
             || orderStatus==Status.INVALID
