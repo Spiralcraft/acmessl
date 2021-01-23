@@ -264,7 +264,7 @@ public class AcmeCertManager
       Session session=establishSession();
       login=ensureAccount(session,accountKeyPair);
       account=login.getAccount();
-      
+      ensureDomainKeyPair();
       checkExistingCertStatus();
       
       if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
