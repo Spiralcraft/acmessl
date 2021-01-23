@@ -180,7 +180,9 @@ public class AcmeCertManager
         || processState.getNextOrderPollTime().getTime()<time
         )
       { 
-        log.fine("Checking order state in status "+processState.getStatus());
+        if (logLevel.isFine())
+        { log.fine("Checking order state in status "+processState.getStatus());
+        }
         completeRenewalProcess();
         processState.setNextOrderPollTime(new Date(time+orderPollIntervalSeconds*1000));
         try
@@ -500,7 +502,9 @@ public class AcmeCertManager
       { log.fine("Created new order");
       }
     }
-    log.fine("Using order "+order.getJSON().toString());
+    if (logLevel.isFine())
+    { log.fine("Using order "+order.getJSON().toString());
+    }
     processState.setStatus(AcmeProcessStatus.OrderOpened);
     processState.store();
   }
@@ -535,7 +539,9 @@ public class AcmeCertManager
     }
     if (issuerDN.equals(subjectDN))
     { 
-      log.fine("Self-signed cert");
+      if (logLevel.isFine())
+      { log.fine("Self-signed cert");
+      }
       return true;
     }
     return false;
@@ -644,7 +650,9 @@ public class AcmeCertManager
     processState.store();
 
     if (logLevel.isInfo())
-    { log.fine("Imported cert chain into keystore");
+    { 
+      log.info("Imported CA signed certificate chain into keystore");
+      log.info("ACME SSL certificate renewal complete");
     }
     
     if (keyManager!=null)
@@ -652,9 +660,7 @@ public class AcmeCertManager
       keyManager.setPrivateKey(certAlias,key);
       keyManager.setCertificateChain(certAlias, certArray);
     }
-    
-    // TODO: Tell socket we need to reload the cert, or just supply it to
-    //       our custom KeyManager
+
   }
 
 
@@ -723,8 +729,8 @@ public class AcmeCertManager
       if (privateKey!=null && cert!=null)
       { 
         domainKeyPair=new KeyPair(cert.getPublicKey(),privateKey);
-        if (logLevel.isInfo())
-        { log.info("Using existing keypair for alias '"+certAlias+"'");
+        if (logLevel.isFine())
+        { log.fine("Using existing keypair for alias '"+certAlias+"'");
         }
       }
       
@@ -774,7 +780,9 @@ public class AcmeCertManager
     try (OutputStream out=httpsKeystoreResource.getOutputStream())
     { ks.store(out,httpsKeystorePassphrase.toCharArray());
     }
-    log.fine("Generated new account key");
+    if (logLevel.isInfo())
+    { log.info("Created new self-signed keypair for alias '"+certAlias+"'");
+    }
   }
   
   /**
@@ -823,7 +831,7 @@ public class AcmeCertManager
       processState.setAccountLocation(accountLocationUrl);
       processState.advanceStatus(AcmeProcessStatus.AccountValid);
       processState.store();
-      log.fine("Created new account");
+      log.info("Created new ACME account");
     }
     else if (processState.getAccountLocation()!=null)
     {
@@ -831,7 +839,9 @@ public class AcmeCertManager
       account=login.getAccount();
       processState.advanceStatus(AcmeProcessStatus.AccountValid);
       processState.store();
-      log.fine("Logged into existing account");
+      if (logLevel.isFine())
+      { log.fine("Logged into existing account");
+      }
     }
     return login;
     
@@ -847,7 +857,9 @@ public class AcmeCertManager
     throws AcmeException
   {
     Session session=new Session(providerURI.toString());
-    log.fine("Established session: "+session.getMetadata().getJSON().toString());
+    if (logLevel.isFine())
+    { log.fine("Established session: "+session.getMetadata().getJSON().toString());
+    }
     return session;
   }
   
@@ -872,7 +884,10 @@ public class AcmeCertManager
     if (accountKeystoreResource==null)
     { accountKeystoreResource=resolveResource("account.jks");
     }
-    log.fine("Account keystore resource: "+accountKeystoreResource);
+    
+    if (logLevel.isFine())
+    { log.fine("Account keystore resource: "+accountKeystoreResource);
+    }
 
     if (accountKeystorePassphrase==null)
     { 
