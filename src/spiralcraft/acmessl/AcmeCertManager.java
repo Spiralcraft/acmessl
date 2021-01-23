@@ -308,6 +308,7 @@ public class AcmeCertManager
   {
     try
     {
+      order.update();
       Status status=order.getStatus();
       if (logLevel.isFine())
       { log.fine("Order status: "+order.getStatus());
