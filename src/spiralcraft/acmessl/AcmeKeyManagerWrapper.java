@@ -37,6 +37,9 @@ public class AcmeKeyManagerWrapper
   private String alpnDomain;
   private String alpnAlias="ALPN_ALIAS";
   
+  private PrivateKey privateKey;
+  private X509Certificate[] certificateChain;
+  
   public AcmeKeyManagerWrapper(X509ExtendedKeyManager delegate,AcmeCertManager certManager)
   { 
     this.delegate=delegate;
@@ -55,6 +58,13 @@ public class AcmeKeyManagerWrapper
     }
   }
 
+  /**
+   * Common method to use custom alias for acme-tls/1 protocol in ALPN
+   * 
+   * @param hs
+   * @param applicationProtocol
+   * @return
+   */
   private String chooseServerAliasFromHandshakeSession
     (ExtendedSSLSession hs,String applicationProtocol)
   {
@@ -161,6 +171,10 @@ public class AcmeKeyManagerWrapper
     return sa;
   }
 
+  void setCertificateChain(String alias,X509Certificate[] certificateChain)
+  { this.certificateChain=certificateChain;
+  }
+  
   @Override
   public X509Certificate[] getCertificateChain(
     String alias)
@@ -176,9 +190,18 @@ public class AcmeKeyManagerWrapper
     if (logLevel.isFine())
     { log.fine("Returning certificate chain for: "+alias);
     }
+    
+    if (this.certificateChain!=null)
+    { return this.certificateChain;
+    }
+
     return delegate.getCertificateChain(alias);
   }
 
+  void setPrivateKey(String alias,PrivateKey privateKey)
+  { this.privateKey=privateKey;
+  }
+  
   @Override
   public PrivateKey getPrivateKey(
     String alias)
@@ -194,6 +217,11 @@ public class AcmeKeyManagerWrapper
     if (logLevel.isFine())
     { log.fine("Returning private key for: "+alias);
     }
+
+    if (this.privateKey!=null)
+    { return this.privateKey;
+    }
+
     return delegate.getPrivateKey(alias);
   }
   

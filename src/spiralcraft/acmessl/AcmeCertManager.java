@@ -93,6 +93,7 @@ public class AcmeCertManager
   private boolean active;
   private long httpsKeystoreTimestamp;
   private long renewalWindowStartTime;
+  private AcmeKeyManagerWrapper keyManager;
   
   public void setAccountKeystoreResource(Resource accountKeystoreResource)
   { this.accountKeystoreResource=accountKeystoreResource;
@@ -626,7 +627,8 @@ public class AcmeCertManager
           , UnrecoverableKeyException
   {
     KeyStore ks = readHttpsKeystore();
-    Key key=ks.getKey(certAlias,httpsKeystorePassphrase.toCharArray());
+    PrivateKey key
+      = (PrivateKey) ks.getKey(certAlias,httpsKeystorePassphrase.toCharArray());
     X509Certificate[] certArray=new X509Certificate[chain.size()];
     chain.toArray(certArray);
     ks.setKeyEntry
@@ -640,6 +642,13 @@ public class AcmeCertManager
     if (logLevel.isInfo())
     { log.fine("Imported cert chain into keystore");
     }
+    
+    if (keyManager!=null)
+    { 
+      keyManager.setPrivateKey(certAlias,key);
+      keyManager.setCertificateChain(certAlias, certArray);
+    }
+    
     // TODO: Tell socket we need to reload the cert, or just supply it to
     //       our custom KeyManager
   }
@@ -776,6 +785,7 @@ public class AcmeCertManager
       AcmeKeyManagerWrapper kmw 
         =new AcmeKeyManagerWrapper((X509ExtendedKeyManager) keyManager,this);
       kmw.addAlpn01Entry(domain,alpn01Identifier,alpn01KeyPair,alpn01Cert);
+      this.keyManager=kmw;
       return kmw;
     }
     else
