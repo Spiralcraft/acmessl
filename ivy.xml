@@ -23,7 +23,7 @@
     <dependency org="org.bouncycastle" name="bcprov-jdk15on" rev="[1.66,)"/>
     <dependency org="org.bouncycastle" name="bcpkix-jdk15on" rev="[1.66,)"/>
     <dependency org="org.slf4j" name="slf4j-api" rev="[1.7.30,1.8["  conf="default->master"/>
-    <dependency org="org.bitbucket.b_c" name="jose4j" rev="0.7.2" conf="default->master"/>
+    <dependency org="org.bitbucket.b_c" name="jose4j" rev="[0.7.2,)" conf="default->master"/>
     <exclude artifact="spiralcraft-textgen-test"/>
     <exclude artifact="spiralcraft-core-test"/>
     
