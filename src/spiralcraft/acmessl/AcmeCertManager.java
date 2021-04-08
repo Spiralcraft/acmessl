@@ -12,6 +12,8 @@ import org.shredzone.acme4j.Status;
 import org.shredzone.acme4j.Certificate;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.shredzone.acme4j.exception.AcmeException;
+import org.shredzone.acme4j.exception.AcmeLazyLoadingException;
+import org.shredzone.acme4j.exception.AcmeServerException;
 import org.shredzone.acme4j.util.CSRBuilder;
 import org.shredzone.acme4j.util.CertificateUtils;
 
@@ -476,7 +478,20 @@ public class AcmeCertManager
         }
       }
     }
-    Status orderStatus=order!=null?order.getStatus():null;
+    Status orderStatus=null;
+    try
+    { 
+      if (order!=null)
+      { orderStatus=order.getStatus();
+      }
+    }
+    catch (AcmeLazyLoadingException x)
+    { 
+      log.log(Level.FINE,"Caught exception retrieving order status: "+x.getCause());
+      log.log(Level.FINE,"Not using existing order because it could be old");
+      order=null;
+      
+    }
     
     // Make sure the existing order wasn't executed against a previous CSR/keypair
     if (   (processState.getStatus().compareTo(AcmeProcessStatus.OrderExecuted)<1
@@ -572,7 +587,7 @@ public class AcmeCertManager
         if (logLevel.isInfo())
         { log.info("HTTPS certificate expires on "+new DateToString().toString(expiryDate));
         }
-        this.renewalWindowStartTime=expiryDate.getTime() - (renewalWindowDays * 86400000);
+        this.renewalWindowStartTime=expiryDate.getTime() - (renewalWindowDays * 86400000l);
         inRenewalWindow
           =Clock.instance().approxTimeMillis() >= this.renewalWindowStartTime;
         if (inRenewalWindow)
