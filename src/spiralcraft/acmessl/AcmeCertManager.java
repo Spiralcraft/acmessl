@@ -170,7 +170,7 @@ public class AcmeCertManager
   { this.active=false;
   }  
 
-  private void update() 
+  private synchronized void update() 
   {
     long time=Clock.instance().approxTimeMillis();
     if (processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
