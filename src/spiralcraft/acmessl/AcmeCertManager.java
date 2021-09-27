@@ -303,6 +303,19 @@ public class AcmeCertManager
     }
   }
   
+  /*
+   * Clear any existing order and recheck the cert status to recover from any
+   *   inconsistent state.
+   */
+  private void resetRenewalProcess()
+    throws IOException, KeyStoreException, NoSuchAlgorithmException, CertificateException
+  { 
+    log.warning("Resetting renewal process");
+    order=null;
+    processState.setOrderLoc(null);
+    processState.setStatus(null);
+    checkExistingCertStatus();
+  }
   
   /**
    * Polled to complete the renewal process after the order status changes
@@ -312,7 +325,27 @@ public class AcmeCertManager
   {
     try
     {
-      order.update();
+      try
+      {
+        // We may get an exception here if order is no longer valid
+        order.update();
+      }
+      catch (AcmeServerException x)
+      {
+        if (x.getMessage().startsWith("No order"))
+        { 
+          log.warning("Existing order not valid, resetting. "
+              +processState.getOrderLoc()
+              );
+          resetRenewalProcess();
+          return;
+        }
+        else
+        { 
+          log.warning("Exception retrieving order "+x.getProblem().asJSON().toString());
+          throw x;
+        }
+      }
       Status status=order.getStatus();
       if (logLevel.isFine())
       { log.fine("Order status: "+order.getStatus());
