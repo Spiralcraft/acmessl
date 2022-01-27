@@ -1,9 +1,10 @@
 <project name="repo-modules" basedir=".">
   <repo-inst org="org.shredzone.acme4j" module="acme4j-client" rev="[2.11,)" conf="master"/>
   <repo-inst org="org.shredzone.acme4j" module="acme4j-utils" rev="[2.11,)" conf="master"/>
-  <repo-inst org="org.bouncycastle" module="bcpg-jdk15on" rev="[1.66,)"/>
-  <repo-inst org="org.bouncycastle" module="bcprov-jdk15on" rev="[1.66,)"/>
-  <repo-inst org="org.bouncycastle" module="bcpkix-jdk15on" rev="[1.66,)"/>
+  <repo-inst org="org.bouncycastle" module="bcpg-jdk15on" rev="[1.70,)"/>
+  <repo-inst org="org.bouncycastle" module="bcprov-jdk15on" rev="[1.70,)"/>
+  <repo-inst org="org.bouncycastle" module="bcpkix-jdk15on" rev="[1.70,)"/>
+  <repo-inst org="org.bouncycastle" module="bcutil-jdk15on" rev="[1.70,)"/>
   <repo-inst org="org.slf4j" module="slf4j-api" rev="[1.7.30,1.8["/>
   <repo-inst org="org.bitbucket.b_c" module="jose4j" rev="[0.7.2,)"/>
   
