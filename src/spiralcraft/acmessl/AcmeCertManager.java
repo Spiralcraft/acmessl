@@ -69,7 +69,7 @@ public class AcmeCertManager
   private String httpsKeystorePassphrase;
   private String certAlias;
   private String subjectName="test.example.com";
-  private int accountValidity=365;
+  private int accountValidity=3650;
   private String accountKeyAlias="account";
   private URI providerURI=URI.create("acme://letsencrypt.org/staging");
 
@@ -580,8 +580,8 @@ public class AcmeCertManager
   
   private boolean isSelfSigned(X509Certificate cert)
   {
-    Principal issuerDN=cert.getIssuerDN();
-    Principal subjectDN=cert.getSubjectDN();
+    Principal issuerDN=cert.getIssuerX500Principal();
+    Principal subjectDN=cert.getSubjectX500Principal();
     if (logLevel.isFine())
     { log.fine("Issuer: "+issuerDN.getName()+"  Subject: "+subjectDN.getName());
     }
@@ -959,7 +959,7 @@ public class AcmeCertManager
         { log.fine("Account certificate expires on "+new DateToString().toString(expiryDate));
         }
         boolean needsRenewal
-          =expiryDate.getTime()-new Date().getTime() < 86400000;
+          =expiryDate.getTime()-new Date().getTime() < 86400000l;
          
         if (needsRenewal)
         { 
