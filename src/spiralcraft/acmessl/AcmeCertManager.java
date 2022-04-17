@@ -182,8 +182,8 @@ public class AcmeCertManager
         || processState.getNextOrderPollTime().getTime()<time
         )
       { 
-        if (logLevel.isFine())
-        { log.fine("Checking order state in status "+processState.getStatus());
+        if (logLevel.isInfo())
+        { log.info("Checking order state in status "+processState.getStatus());
         }
         completeRenewalProcess();
         processState.setNextOrderPollTime(new Date(time+orderPollIntervalSeconds*1000));
@@ -347,8 +347,8 @@ public class AcmeCertManager
         }
       }
       Status status=order.getStatus();
-      if (logLevel.isFine())
-      { log.fine("Order status: "+order.getStatus());
+      if (logLevel.isInfo())
+      { log.info("Order status: "+order.getStatus());
       }
       if (processState.getStatus()==AcmeProcessStatus.OrderValidated
           || processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
