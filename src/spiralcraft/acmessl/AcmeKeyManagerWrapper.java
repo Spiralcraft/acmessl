@@ -211,7 +211,14 @@ public class AcmeKeyManagerWrapper
       if (logLevel.isFine())
       { log.fine("Returning alpn private key");
       }
-      return this.alpn01KeyPair.getPrivate();
+      if (this.alpn01KeyPair!=null)
+      { return this.alpn01KeyPair.getPrivate();
+      }
+      else
+      { 
+        log.warning("alpn01KeyPair is null for alpnAlias "+alias);
+        return null;
+      }
     }
     
     if (logLevel.isFine())

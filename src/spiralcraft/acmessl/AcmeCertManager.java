@@ -450,6 +450,11 @@ public class AcmeCertManager
         alpn01Cert = CertificateUtils
           .createTlsAlpn01Certificate(alpn01KeyPair,alpn01Identifier,acmeValidation);
         pendingAlpn01Challenge=challenge;
+        if (this.keyManager!=null)
+        {
+          this.keyManager.addAlpn01Entry
+            (domain,alpn01Identifier,alpn01KeyPair,alpn01Cert);
+        }
         if (logLevel.isFine())
         { log.fine("Prepared alpn01 challenge");
         }
