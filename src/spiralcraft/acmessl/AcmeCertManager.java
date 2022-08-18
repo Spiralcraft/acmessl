@@ -348,7 +348,12 @@ public class AcmeCertManager
       }
       Status status=order.getStatus();
       if (logLevel.isInfo())
-      { log.info("Order status: "+order.getStatus());
+      { log.info("Order status: "+status);
+      }
+      if (status==Status.INVALID)
+      { 
+        resetRenewalProcess();
+        return;
       }
       if (processState.getStatus()==AcmeProcessStatus.OrderValidated
           || processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
