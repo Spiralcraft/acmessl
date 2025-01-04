@@ -41,6 +41,7 @@ import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 
@@ -54,6 +55,9 @@ import spiralcraft.time.Clock;
 import spiralcraft.util.Path;
 import spiralcraft.util.string.DateToString;
 
+/**
+ * Manages a single ACME renewable certificate for a TLS endpoint 
+ */
 public class AcmeCertManager
   implements CertManager
 {
@@ -73,13 +77,20 @@ public class AcmeCertManager
   private String accountKeyAlias="account";
   private URI providerURI=URI.create("acme://letsencrypt.org/staging");
 
-  private String domain;
+  private String primaryDomain;
+  private String[] domains;
   private String organization;
   
-  private TlsAlpn01Challenge pendingAlpn01Challenge;
-  private Identifier alpn01Identifier;
-  private KeyPair alpn01KeyPair;
-  private X509Certificate alpn01Cert;
+  private class AuthEntry
+  {
+    String domain;
+    TlsAlpn01Challenge challenge;
+    Identifier identifier;
+    KeyPair keyPair;
+    X509Certificate cert;
+  }
+  
+  private final ArrayList<AuthEntry> authEntries = new ArrayList<>();
   
   private Resource processStateResource;
   private AcmeProcessState processState;
@@ -116,14 +127,14 @@ public class AcmeCertManager
   public void setTestingAlwaysRenew(boolean testingAlwaysRenew)
   { this.testingAlwaysRenew=testingAlwaysRenew;
   }
-  
+    
   /**
    * The domain of the certificate is being managed
    * 
    * @param domain
    */
-  public void setDomain(String domain)
-  { this.domain=domain;
+  public void setDomain(String[] domain)
+  { this.domains=domain;
   }
   
   public void setOrganization(String organization)
@@ -151,6 +162,11 @@ public class AcmeCertManager
   public void start()
     throws LifecycleException
   { 
+    if (this.domains.length==0)
+    { throw new LifecycleException("No domains configured in AcmeCertManager");
+    }
+    this.primaryDomain=this.domains[0];
+    
     try
     {
       if (processStateResource==null)
@@ -173,25 +189,40 @@ public class AcmeCertManager
   private synchronized void update() 
   {
     long time=Clock.instance().approxTimeMillis();
+    
     if (processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
        || processState.getStatus()==AcmeProcessStatus.OrderValidated
        || processState.getStatus()==AcmeProcessStatus.OrderExecuted
        )
     {
-      if (processState.getNextOrderPollTime()==null 
-        || processState.getNextOrderPollTime().getTime()<time
-        )
+      if (order==null)
       { 
-        if (logLevel.isInfo())
-        { log.info("Checking order state in status "+processState.getStatus());
-        }
-        completeRenewalProcess();
-        processState.setNextOrderPollTime(new Date(time+orderPollIntervalSeconds*1000));
+        log.warning("No order found in process status "+processState.getStatus());
         try
-        { processState.store();
+        {
+          resetRenewalProcess();
         }
-        catch (IOException x)
-        { log.log(Level.WARNING,"Error persisting process state",x);
+        catch (Exception x)
+        { log.severe("Exception resetting renewal process",x);
+        }
+      }
+      else
+      {
+        if (processState.getNextOrderPollTime()==null 
+          || processState.getNextOrderPollTime().getTime()<time
+          )
+        { 
+          if (logLevel.isInfo())
+          { log.info("Checking order state in status "+processState.getStatus());
+          }
+          completeRenewalProcess();
+          processState.setNextOrderPollTime(new Date(time+orderPollIntervalSeconds*1000));
+          try
+          { processState.store();
+          }
+          catch (IOException x)
+          { log.log(Level.WARNING,"Error persisting process state",x);
+          }
         }
       }
     }      
@@ -314,6 +345,7 @@ public class AcmeCertManager
     order=null;
     processState.setOrderLoc(null);
     processState.setStatus(null);
+    authEntries.clear();
     checkExistingCertStatus();
   }
   
@@ -369,6 +401,9 @@ public class AcmeCertManager
         }
         order.update();
         status=order.getStatus();
+        if (logLevel.isInfo())
+        { log.info("Order status: "+status);
+        }
       }
       
       if (processState.getStatus()==AcmeProcessStatus.OrderExecuted)
@@ -417,8 +452,9 @@ public class AcmeCertManager
     }
     List<X509Certificate> chain = cert.getCertificateChain();
     if (certChainResource==null)
-    { certChainResource
-       =resolveResource(domain+".chain.crt");
+    { 
+      certChainResource
+        =resolveResource(primaryDomain+".chain.crt");
     }
     try (OutputStreamWriter out 
           = new OutputStreamWriter(certChainResource.getOutputStream())
@@ -449,19 +485,22 @@ public class AcmeCertManager
       {
         allValid=false;
         TlsAlpn01Challenge challenge = auth.findChallenge(TlsAlpn01Challenge.class);
-        alpn01Identifier = auth.getIdentifier();
+        AuthEntry entry = new AuthEntry();
+        entry.domain = auth.getIdentifier().getDomain();
+        entry.identifier = auth.getIdentifier();
         byte[] acmeValidation = challenge.getAcmeValidation();
-        alpn01KeyPair = KeyPairUtils.createKeyPair(2048);
-        alpn01Cert = CertificateUtils
-          .createTlsAlpn01Certificate(alpn01KeyPair,alpn01Identifier,acmeValidation);
-        pendingAlpn01Challenge=challenge;
+        entry.keyPair = KeyPairUtils.createKeyPair(2048);
+        entry.cert = CertificateUtils
+          .createTlsAlpn01Certificate(entry.keyPair,entry.identifier,acmeValidation);
+        entry.challenge=challenge;
+        authEntries.add(entry);
         if (this.keyManager!=null)
         {
-          this.keyManager.addAlpn01Entry
-            (domain,alpn01Identifier,alpn01KeyPair,alpn01Cert);
+          this.keyManager.addAcmeEntry
+            (auth.getIdentifier().getDomain(),entry.identifier,entry.keyPair,entry.cert);
         }
         if (logLevel.isFine())
-        { log.fine("Prepared alpn01 challenge");
+        { log.fine("Prepared alpn01 challenge: domain="+entry.domain+" id="+entry.identifier);
         }
       }
     }
@@ -493,7 +532,7 @@ public class AcmeCertManager
     , AcmeException
     , UnrecoverableKeyException
   {
-    byte[] csr=prepareDomainCSR(domain);
+    byte[] csr=prepareDomainCSR(domains);
     if (logLevel.isFine())
     { log.fine("Sending CSR");
     }
@@ -553,8 +592,9 @@ public class AcmeCertManager
     if (order==null)
     {
       order = account.newOrder()
-        .domains(domain)
+        .domains(domains)
         .create();
+      authEntries.clear();
       processState.setOrderLoc(order.getLocation());
       if (logLevel.isFine())
       { log.fine("Created new order");
@@ -733,7 +773,7 @@ public class AcmeCertManager
    * @throws NoSuchAlgorithmException
    * @throws CertificateException
    */
-  private byte[] prepareDomainCSR(String domain)
+  private byte[] prepareDomainCSR(String[] domains)
     throws IOException
            , KeyStoreException
            , NoSuchAlgorithmException
@@ -743,13 +783,13 @@ public class AcmeCertManager
     KeyPair domainKeyPair = ensureDomainKeyPair();
 
     CSRBuilder csrb = new CSRBuilder();
-    csrb.addDomain(domain);
+    csrb.addDomains(domains);
     csrb.setOrganization(organization);
     csrb.sign(domainKeyPair);
     byte[] csr = csrb.getEncoded();
     
     if (csrResource==null)
-    { csrResource=resolveResource(domain+".csr");
+    { csrResource=resolveResource(primaryDomain+".csr");
     }
     
     
@@ -824,7 +864,7 @@ public class AcmeCertManager
     ks.load(null,httpsKeystorePassphrase.toCharArray());
     X509Certificate pkcert
       =CertificateUtils.createTestRootCertificate
-        ("CN="+domain+", O=\""+organization+"\""
+        ("CN="+primaryDomain+", O=\""+organization+"\""
         ,Instant.now()
         ,Instant.now().plusSeconds(accountValidity * 86400)
         ,domainKeyPair
@@ -854,7 +894,9 @@ public class AcmeCertManager
     { 
       AcmeKeyManagerWrapper kmw 
         =new AcmeKeyManagerWrapper((X509ExtendedKeyManager) keyManager,this);
-      kmw.addAlpn01Entry(domain,alpn01Identifier,alpn01KeyPair,alpn01Cert);
+      for (AuthEntry entry: authEntries)
+      { kmw.addAcmeEntry(entry.domain,entry.identifier,entry.keyPair,entry.cert);
+      }
       this.keyManager=kmw;
       return kmw;
     }
@@ -1077,15 +1119,19 @@ public class AcmeCertManager
   {
     try
     {
-      if (pendingAlpn01Challenge!=null)
-      { 
+      for (AuthEntry entry: authEntries)
+      {
         if (logLevel.isFine())
-        { log.fine("Triggering ALPN01 Challenge");
+        { log.fine("Triggering ALPN01 Challenge for "+entry.domain);
         }
-        pendingAlpn01Challenge.trigger();
+        entry.challenge.trigger();
+      }
+      if (!authEntries.isEmpty())
+      {
         processState.setStatus(AcmeProcessStatus.ChallengeTriggered);
         processState.store();
       }
+
     }
     catch (AcmeException x)
     { log.log(Level.WARNING,"Exception triggering ALPN01 challenge",x);
@@ -1093,6 +1139,7 @@ public class AcmeCertManager
     catch (IOException x)
     { log.log(Level.WARNING,"Exception storing AcmeProcessState",x);
     }
+
   }
   
   class AcmePoller

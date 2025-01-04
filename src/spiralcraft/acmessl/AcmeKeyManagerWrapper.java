@@ -6,10 +6,12 @@ import java.security.KeyPair;
 import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 import javax.net.ssl.ExtendedSSLSession;
+import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLSession;
@@ -20,41 +22,76 @@ import org.shredzone.acme4j.Identifier;
 
 import spiralcraft.log.ClassLog;
 import spiralcraft.log.Level;
+import spiralcraft.util.ArrayUtil;
 import spiralcraft.util.string.ByteArrayToHex;
 
 public class AcmeKeyManagerWrapper
   extends X509ExtendedKeyManager
 {
+  private static final String ACME_TLS_PROTOCOL="acme-tls/1";
+  private static final String ACME_ALIAS_PREFIX="_ACME_";
+  
   private static final ClassLog log
     =ClassLog.getInstance(AcmeKeyManagerWrapper.class);
   private Level logLevel;
   private final X509ExtendedKeyManager delegate;
   private final AcmeCertManager certManager;
   
-  private Identifier alpn01Identifier;
-  private KeyPair alpn01KeyPair;
-  private X509Certificate alpn01Cert;
-  private String alpnDomain;
-  private String alpnAlias="ALPN_ALIAS";
+  
+  private class AcmeEntry
+  {
+    private String alias;
+    private Identifier identifier;
+    private KeyPair keyPair;
+    private X509Certificate cert;
+    private String domain;
+  }
+
+  private final ArrayList<AcmeEntry> acmeEntries = new ArrayList<>();
   
   private PrivateKey privateKey;
   private X509Certificate[] certificateChain;
+  
   
   public AcmeKeyManagerWrapper(X509ExtendedKeyManager delegate,AcmeCertManager certManager)
   { 
     this.delegate=delegate;
     this.certManager=certManager;
     this.logLevel=certManager.logLevel;
+    if (logLevel.isFine())
+    { log.fine(this.toString()+": Wrapping KeyManager "+delegate);
+    }
   }
   
-  public void addAlpn01Entry(String domain,Identifier identifier,KeyPair kp,X509Certificate cert)
+  public void addAcmeEntry(String domain,Identifier identifier,KeyPair kp,X509Certificate cert)
   {
-    this.alpnDomain=domain;
-    this.alpn01Identifier=identifier;
-    this.alpn01KeyPair=kp;
-    this.alpn01Cert=cert;
+    AcmeEntry entry = new AcmeEntry();
+    entry.domain=domain;
+    entry.identifier=identifier;
+    entry.keyPair=kp;
+    entry.cert=cert;
+    entry.alias=toAcmeAlias(kp.getPublic().getAlgorithm(),domain);
+        
+    int i=0;    
+    for (AcmeEntry li:acmeEntries)
+    { 
+      if (li.domain==domain)
+      { break;
+      }
+      i++;
+    }
+    if (i==acmeEntries.size())
+    { acmeEntries.add(entry);
+    }
+    else 
+    { acmeEntries.set(i, entry);
+    }
+    
     if (logLevel.isFine())
-    { log.fine("ALPN01 identifier is "+identifier);
+    { 
+      log.fine("ALPN01 identifier is "+identifier);
+      log.fine("Key algorithm is "+kp.getPublic().getAlgorithm());
+      log.fine("Added ACME entry #"+i);
     }
   }
 
@@ -65,60 +102,63 @@ public class AcmeKeyManagerWrapper
    * @param applicationProtocol
    * @return
    */
-  private String chooseServerAliasFromHandshakeSession
-    (ExtendedSSLSession hs,String applicationProtocol)
+  private String chooseAcmeAlias
+    (ExtendedSSLSession hs,String keyType)
   {
     List<SNIServerName> sni = hs.getRequestedServerNames();
+
     if (logLevel.isFine())
     {
       log.fine("HandshakeSession.protocol: "+hs.getProtocol());
-      log.fine("handshakeApplicationProtocol: "+applicationProtocol);
+      log.fine("keyType: "+keyType);
+      
+      if (sni.isEmpty())
+      { log.fine("No SNI for request");
+      }
     }
+
+    if (sni.isEmpty())
+    { return null;
+    }
+    
     for (SNIServerName sn:sni)
     { 
+      SNIHostName hostName=(SNIHostName) sn;
       if (logLevel.isFine())
       {
-        log.fine("Requested server "+sn);
+        log.fine("Requested server "+hostName.getAsciiName());
         log.fine("Encoded="+ByteArrayToHex.instance().toString(sn.getEncoded()));
       }
-      if (Arrays.equals(sn.getEncoded(),alpnDomain.getBytes(StandardCharsets.UTF_8)))
-      { 
-        if (logLevel.isFine())
-        { log.fine("Request matches ALPN domain "+alpnDomain);
-        }
-        if ("acme-tls/1".equals(applicationProtocol))
-        { 
-          if (logLevel.isFine())
-          { log.fine("Using acme-tls/1 protocol");
-          }
-          // TODO: Notify CertManager that we received an acme-tls/1 request
-          //       We may want to verify this request even though we are expecting it
-          return alpnAlias;
-        }
-      }
+      return toAcmeAlias(keyType,hostName.getAsciiName());
     }
     return null;
+  }
+  
+  private String toAcmeAlias(String keyType,String hostName)
+  { return ACME_ALIAS_PREFIX+keyType+"_"+hostName;
   }
   
   @Override    
   public String chooseEngineServerAlias(String keyType, Principal[] issuers, SSLEngine engine)
   {
-    if (logLevel.isFine())
-    { log.fine("SSLEngine.handshakeSession: "+engine.getHandshakeSession());
-    }
-    String ap=engine.getHandshakeApplicationProtocol();
-    if( engine.getHandshakeSession() instanceof ExtendedSSLSession )
-    {
-      String alias=chooseServerAliasFromHandshakeSession
-          ((ExtendedSSLSession) engine.getHandshakeSession()
-          ,ap
-          );
-      if (alias!=null)
-      { return alias;
+    if (ACME_TLS_PROTOCOL.equals
+        (engine.getHandshakeApplicationProtocol())
+      )
+    { 
+      String sa=chooseAcmeAlias((ExtendedSSLSession) engine.getHandshakeSession(),keyType);
+      if (logLevel.isFine())
+      { log.fine("ACME serverAlias: ["+sa+"] for "+keyType+": "+ArrayUtil.format(issuers,"\"",","));
       }
-                  // select the proper certificate alias based on SNI here
+      return sa;
     }
-    return delegate.chooseEngineServerAlias(keyType, issuers, engine);
+    else 
+    {
+      String sa=delegate.chooseEngineServerAlias(keyType, issuers, engine);
+      if (logLevel.isFine())
+      { log.fine("serverAlias: ["+sa+"] for "+keyType+": "+ArrayUtil.format(issuers,"\"",","));
+      }
+      return sa;
+    }  
   }
 
   @Override
@@ -141,11 +181,28 @@ public class AcmeKeyManagerWrapper
   { return delegate.chooseClientAlias(keyType, issuers, socket);
   }
 
+  public String[] getAcmeAliases(String keyType)
+  {
+    String[] ret=new String[acmeEntries.size()];
+    int i=0;
+    for (AcmeEntry entry:acmeEntries)
+    { 
+      if (keyType.equals(entry.keyPair.getPublic().getAlgorithm()))
+      { ret[i++]=entry.alias;
+      }
+    }
+    return ret;
+  }
+  
   @Override
   public String[] getServerAliases(
     String keyType,
     Principal[] issuers)
-  { return delegate.getServerAliases(keyType, issuers);
+  { 
+    return ArrayUtil.concat
+     (getAcmeAliases(keyType)
+     ,delegate.getServerAliases(keyType, issuers)
+     );
   }
 
   @Override
@@ -154,37 +211,60 @@ public class AcmeKeyManagerWrapper
     Principal[] issuers,
     Socket socket)
   { 
-    SSLSession session=((SSLSocket) socket).getHandshakeSession();
-    if( session instanceof ExtendedSSLSession )
-    {
-      String ap=((SSLSocket) socket).getHandshakeApplicationProtocol();
-      String alias=chooseServerAliasFromHandshakeSession((ExtendedSSLSession) session,ap);
-      if (alias!=null)
-      { return alias;
+    if (ACME_TLS_PROTOCOL.equals
+         (((SSLSocket) socket).getHandshakeApplicationProtocol())
+       )
+    { 
+      String sa=chooseAcmeAlias
+          ((ExtendedSSLSession) ((SSLSocket) socket).getHandshakeSession()
+          ,keyType
+          );
+      if (logLevel.isFine())
+      { log.fine("ACME serverAlias: ["+sa+"] for "+keyType+": "+ArrayUtil.format(issuers,"\"",","));
       }
-                  // select the proper certificate alias based on SNI here
-    }    
-    String sa=delegate.chooseServerAlias(keyType, issuers, socket);
-    if (logLevel.isFine())
-    { log.fine("serverAlias: ["+sa+"] for "+keyType);
+      return sa;
     }
-    return sa;
+    else 
+    {
+      String sa=delegate.chooseServerAlias(keyType, issuers, socket);
+      if (logLevel.isFine())
+      { log.fine("serverAlias: ["+sa+"] for "+keyType+": "+ArrayUtil.format(issuers,"\"",","));
+      }
+      return sa;
+    }
+    
   }
 
   void setCertificateChain(String alias,X509Certificate[] certificateChain)
   { this.certificateChain=certificateChain;
   }
   
+  AcmeEntry findAcmeEntry(String alias)
+  {
+    for (AcmeEntry entry : acmeEntries)
+    { 
+      if (alias.equals(entry.alias))
+      { return entry;
+      }
+    }
+    return null;
+  }
+  
   @Override
   public X509Certificate[] getCertificateChain(
     String alias)
   { 
-    if (alias==alpnAlias)
+    if (alias.startsWith(ACME_ALIAS_PREFIX))
     { 
-      if (logLevel.isFine())
-      { log.fine("Returning alpn cert");
+      AcmeEntry entry=findAcmeEntry(alias);
+      if (entry!=null)
+      {
+        if (logLevel.isFine())
+        { log.fine("Returning alpn cert for "+alias);
+        }
+        return  new X509Certificate[] {entry.cert};
       }
-      return  new X509Certificate[] {this.alpn01Cert};
+      return null;
     }
     
     if (logLevel.isFine())
@@ -206,20 +286,19 @@ public class AcmeKeyManagerWrapper
   public PrivateKey getPrivateKey(
     String alias)
   { 
-    if (alias==alpnAlias)
-    {
-      if (logLevel.isFine())
-      { log.fine("Returning alpn private key");
+    if (alias.startsWith(ACME_ALIAS_PREFIX))
+    { 
+      AcmeEntry entry=findAcmeEntry(alias);
+      if (entry!=null)
+      {
+        if (logLevel.isFine())
+        { log.fine("Returning alpn private key for "+alias);
+        }
+        return entry.keyPair.getPrivate();
       }
-      if (this.alpn01KeyPair!=null)
-      { return this.alpn01KeyPair.getPrivate();
-      }
-      else
-      { 
-        log.warning("alpn01KeyPair is null for alpnAlias "+alias);
-        return null;
-      }
+      return null;
     }
+      
     
     if (logLevel.isFine())
     { log.fine("Returning private key for: "+alias);
