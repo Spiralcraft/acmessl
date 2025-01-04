@@ -124,6 +124,7 @@ public class AcmeProcessState
     {
       new ToJson<AcmeProcessState>(AcmeProcessState.class)
         .getOutputStreamFn().evaluate(out,this);
+      out.flush();
     }
     catch (BindException x)
     { throw new IOException(x);
