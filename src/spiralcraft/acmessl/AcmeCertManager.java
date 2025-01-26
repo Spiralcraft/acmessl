@@ -1166,5 +1166,10 @@ public class AcmeCertManager
       }
     }
   }
+
+  @Override
+  public String[] getDomains()
+  { return domains;
+  }
 }
 
