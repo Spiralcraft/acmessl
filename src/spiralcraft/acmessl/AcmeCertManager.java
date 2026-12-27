@@ -7,12 +7,14 @@ import org.shredzone.acme4j.Authorization;
 import org.shredzone.acme4j.Identifier;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.Order;
+import org.shredzone.acme4j.Problem;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.Status;
 import org.shredzone.acme4j.Certificate;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeLazyLoadingException;
+import org.shredzone.acme4j.exception.AcmeRateLimitedException;
 import org.shredzone.acme4j.exception.AcmeServerException;
 import org.shredzone.acme4j.util.CSRBuilder;
 import org.shredzone.acme4j.util.CertificateUtils;
@@ -252,7 +254,7 @@ public class AcmeCertManager
       { initiateReorder();
       }
       catch (Exception x)
-      { log.log(Level.WARNING,"Error initiating cert reorder",x);
+      { logFailure("Error initiating cert reorder",x);
       }
       
     }
@@ -269,22 +271,6 @@ public class AcmeCertManager
     return accountKeyPair;
   }
   
-  private void logKeyPair(KeyPair kp)
-  {
-    try
-    {
-      StringWriter writer=new StringWriter();
-      try (writer) { KeyPairUtils.writeKeyPair(kp, writer);}
-      if (logLevel.isFine())
-      { log.fine("Key Pair: "+writer.toString());
-      }
-    }
-    catch (IOException x)
-    { log.fine("IOException writing keypair "+kp,x);
-    }
-
-  }
-
   @Override
   public void refreshKeystore()
     throws IOException
@@ -384,6 +370,7 @@ public class AcmeCertManager
       }
       if (status==Status.INVALID)
       { 
+        logOrderFailure();
         resetRenewalProcess();
         return;
       }
@@ -419,24 +406,107 @@ public class AcmeCertManager
       
     }
     catch (IOException x)
-    { log.log(Level.WARNING,"Caught exception completing cert renewal",x);
+    { logFailure("Caught exception completing cert renewal",x);
     }
     catch (KeyStoreException x)
-    { log.log(Level.WARNING,"Caught exception completing cert renewal",x);
+    { logFailure("Caught exception completing cert renewal",x);
     }
     catch (NoSuchAlgorithmException x)
-    { log.log(Level.WARNING,"Caught exception completing cert renewal",x);
+    { logFailure("Caught exception completing cert renewal",x);
     }
     catch (CertificateException x)
-    { log.log(Level.WARNING,"Caught exception completing cert renewal",x);
+    { logFailure("Caught exception completing cert renewal",x);
     }
     catch (AcmeException x)
-    { log.log(Level.WARNING,"Caught exception completing cert renewal",x);
+    { logFailure("Caught exception completing cert renewal",x);
     }
     catch (UnrecoverableKeyException x)
-    { log.log(Level.WARNING,"Caught exception completing cert renewal",x);
+    { logFailure("Caught exception completing cert renewal",x);
     }
 
+  }
+
+  /**
+   * Log why the provider made the order invalid: the order's own error, and
+   *   for each domain that is not valid, the error of its challenge. An
+   *   error here is logged too, and does not stop the caller.
+   */
+  private void logOrderFailure()
+  {
+    try
+    {
+      Problem orderError=order.getError();
+      if (orderError!=null)
+      { log.warning("Order failed: "+describeProblem(orderError));
+      }
+
+      for (Authorization auth : order.getAuthorizations())
+      {
+        Status status=auth.getStatus();
+        if (status!=Status.VALID)
+        {
+          TlsAlpn01Challenge challenge
+            =auth.findChallenge(TlsAlpn01Challenge.class);
+          Problem error=challenge!=null?challenge.getError():null;
+          log.warning
+            ("Authorization for "+auth.getIdentifier().getDomain()
+            +" is "+status+": "
+            +(error!=null?describeProblem(error):"no reason given")
+            );
+        }
+      }
+    }
+    catch (Exception x)
+    { logFailure("Error retrieving the reasons of a failed order",x);
+    }
+  }
+
+  /**
+   * Log an exception, with the type of the problem and the time to retry
+   *   after when it comes from an answer of the provider
+   */
+  private void logFailure(String message,Exception x)
+  {
+    Throwable cause=x;
+    while (cause!=null && !(cause instanceof AcmeServerException))
+    { cause=cause.getCause();
+    }
+
+    if (cause!=null)
+    {
+      message+=": "+describeProblem(((AcmeServerException) cause).getProblem());
+      if (cause instanceof AcmeRateLimitedException)
+      {
+        Instant retryAfter=((AcmeRateLimitedException) cause).getRetryAfter();
+        if (retryAfter!=null)
+        { message+=", retry after "+retryAfter;
+        }
+      }
+    }
+    log.log(Level.WARNING,message,x,1);
+  }
+
+  /**
+   * The type and detail of a problem, and those of the problems it is made of
+   */
+  private static String describeProblem(Problem problem)
+  {
+    StringBuilder ret=new StringBuilder();
+    if (problem.getIdentifier()!=null)
+    { ret.append(problem.getIdentifier()).append(" ");
+    }
+    ret.append(problem.getType());
+
+    String detail
+      =problem.getDetail()!=null?problem.getDetail():problem.getTitle();
+    if (detail!=null)
+    { ret.append(" (").append(detail).append(")");
+    }
+
+    for (Problem subproblem : problem.getSubProblems())
+    { ret.append("; ").append(describeProblem(subproblem));
+    }
+    return ret.toString();
   }
 
   private void finalizeOrder() 
@@ -784,7 +854,9 @@ public class AcmeCertManager
 
     CSRBuilder csrb = new CSRBuilder();
     csrb.addDomains(domains);
-    csrb.setOrganization(organization);
+    if (organization!=null)
+    { csrb.setOrganization(organization);
+    }
     csrb.sign(domainKeyPair);
     byte[] csr = csrb.getEncoded();
     
@@ -846,7 +918,8 @@ public class AcmeCertManager
   }
     
   /**
-   * Write the domain keypair to a self-signed entry in a new keystore
+   * Write the domain keypair to a self-signed entry in the keystore, creating
+   *   the keystore if there is none
    * 
    * @param domainKeyPair
    * @throws KeyStoreException
@@ -860,11 +933,22 @@ public class AcmeCertManager
          , CertificateException
          , IOException
   {
-    KeyStore ks = KeyStore.getInstance("pkcs12");
-    ks.load(null,httpsKeystorePassphrase.toCharArray());
+    KeyStore ks;
+    if (httpsKeystoreResource.exists())
+    { ks = readHttpsKeystore();
+    }
+    else
+    {
+      ks = KeyStore.getInstance("pkcs12");
+      ks.load(null,httpsKeystorePassphrase.toCharArray());
+    }
+    String subject="CN="+primaryDomain;
+    if (organization!=null)
+    { subject+=", O=\""+organization+"\"";
+    }
     X509Certificate pkcert
       =CertificateUtils.createTestRootCertificate
-        ("CN="+primaryDomain+", O=\""+organization+"\""
+        (subject
         ,Instant.now()
         ,Instant.now().plusSeconds(accountValidity * 86400)
         ,domainKeyPair
@@ -1027,9 +1111,7 @@ public class AcmeCertManager
           // Return a key pair
           accountKeyPair=new KeyPair(publicKey, (PrivateKey) key);
           if (logLevel.isFine())
-          {
-            log.fine("Read existing account key");
-            logKeyPair(accountKeyPair);
+          { log.fine("Read existing account key");
           }
           processState.advanceStatus(AcmeProcessStatus.AccountKeyValid);
           processState.store();
@@ -1083,7 +1165,6 @@ public class AcmeCertManager
     if (logLevel.isFine())
     { log.fine("Generated new account key");
     }
-    logKeyPair(accountKeyPair);
     return accountKeyPair;
   }
 
@@ -1134,7 +1215,7 @@ public class AcmeCertManager
 
     }
     catch (AcmeException x)
-    { log.log(Level.WARNING,"Exception triggering ALPN01 challenge",x);
+    { logFailure("Exception triggering ALPN01 challenge",x);
     }
     catch (IOException x)
     { log.log(Level.WARNING,"Exception storing AcmeProcessState",x);
@@ -1159,7 +1240,7 @@ public class AcmeCertManager
       { update();
       }
       catch (Exception x)
-      { log.log(Level.WARNING,"Error running ACME polling cycle",x); 
+      { logFailure("Error running ACME polling cycle",x);
       }
       finally
       { Scheduler.instance().scheduleIn(this, pollIntervalSeconds * 1000);

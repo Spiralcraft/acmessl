@@ -9,6 +9,7 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
@@ -44,10 +45,14 @@ public class AcmeKeyManagerWrapper
     private Identifier identifier;
     private KeyPair keyPair;
     private X509Certificate cert;
-    private String domain;
   }
 
-  private final ArrayList<AcmeEntry> acmeEntries = new ArrayList<>();
+  /**
+   * The entry of each domain's latest challenge, by alias. Read on the
+   *   handshake threads while the poller adds to it.
+   */
+  private final ConcurrentHashMap<String,AcmeEntry> acmeEntries
+    = new ConcurrentHashMap<>();
   
   private PrivateKey privateKey;
   private X509Certificate[] certificateChain;
@@ -63,35 +68,24 @@ public class AcmeKeyManagerWrapper
     }
   }
   
+  /**
+   * Add the key and certificate that answer a challenge, in place of those of
+   *   any earlier challenge for the domain
+   */
   public void addAcmeEntry(String domain,Identifier identifier,KeyPair kp,X509Certificate cert)
   {
     AcmeEntry entry = new AcmeEntry();
-    entry.domain=domain;
     entry.identifier=identifier;
     entry.keyPair=kp;
     entry.cert=cert;
     entry.alias=toAcmeAlias(kp.getPublic().getAlgorithm(),domain);
-        
-    int i=0;    
-    for (AcmeEntry li:acmeEntries)
-    { 
-      if (li.domain==domain)
-      { break;
-      }
-      i++;
-    }
-    if (i==acmeEntries.size())
-    { acmeEntries.add(entry);
-    }
-    else 
-    { acmeEntries.set(i, entry);
-    }
+    acmeEntries.put(entry.alias,entry);
     
     if (logLevel.isFine())
     { 
       log.fine("ALPN01 identifier is "+identifier);
       log.fine("Key algorithm is "+kp.getPublic().getAlgorithm());
-      log.fine("Added ACME entry #"+i);
+      log.fine("Added ACME entry "+entry.alias);
     }
   }
 
@@ -183,15 +177,14 @@ public class AcmeKeyManagerWrapper
 
   public String[] getAcmeAliases(String keyType)
   {
-    String[] ret=new String[acmeEntries.size()];
-    int i=0;
-    for (AcmeEntry entry:acmeEntries)
+    ArrayList<String> ret=new ArrayList<>();
+    for (AcmeEntry entry:acmeEntries.values())
     { 
       if (keyType.equals(entry.keyPair.getPublic().getAlgorithm()))
-      { ret[i++]=entry.alias;
+      { ret.add(entry.alias);
       }
     }
-    return ret;
+    return ret.toArray(new String[ret.size()]);
   }
   
   @Override
@@ -240,14 +233,7 @@ public class AcmeKeyManagerWrapper
   }
   
   AcmeEntry findAcmeEntry(String alias)
-  {
-    for (AcmeEntry entry : acmeEntries)
-    { 
-      if (alias.equals(entry.alias))
-      { return entry;
-      }
-    }
-    return null;
+  { return acmeEntries.get(alias);
   }
   
   @Override

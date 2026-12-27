@@ -1,0 +1,22 @@
+<project name="spiralcraft-acmessl.test" basedir="." default="test">
+
+  <import file="../build.xml"/>
+
+  <!--
+    Runs Test.assy.xml, whose keystores and state files go in out/.
+  -->
+  <target name="test" depends="clean">
+    <devtask
+      codebase=".."
+      exec="--log out/spiralcraft --consoleLog Test"
+    />
+  </target>
+
+  <target name="clean">
+    <mkdir dir="out"/>
+    <delete>
+      <fileset dir="out" includes="**/*"/>
+    </delete>
+  </target>
+
+</project>

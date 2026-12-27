@@ -1,0 +1,12 @@
+<task:TaskRunner
+  xmlns:task="class:/spiralcraft/task/"
+  xmlns:at="class:/spiralcraft/acmessl/test/"
+  >
+  <!--
+    The module's tests, run by test.ant.xml from this directory. They use no
+    network, and no server.
+  -->
+  <chain>
+    <at:AcmeTest/>
+  </chain>
+</task:TaskRunner>

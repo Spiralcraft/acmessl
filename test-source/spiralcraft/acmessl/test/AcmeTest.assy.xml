@@ -1,0 +1,94 @@
+<test:TestGroup
+  xmlns:test="class:/spiralcraft/test/"
+  xmlns:at="class:/spiralcraft/acmessl/test/"
+  >
+  <name>spiralcraft.acmessl
+  </name>
+
+  <!-- A failed assertion fails the run, and so the build -->
+  <throwFailure>true
+  </throwFailure>
+
+  <sequence>
+    <test:Assertion>
+      <name>a retry serves its own challenge certificate
+      </name>
+      <subjectX>[@at:AcmeCheck].@retryServesItsOwnChallenge()
+      </subjectX>
+      <testX>.==true
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>an invalid order logs the reason for each domain
+      </name>
+      <subjectX>[@at:AcmeCheck].@invalidOrderLog()
+      </subjectX>
+      <testX><![CDATA[
+        .contains("Authorization for a.test is INVALID")
+        && .contains("urn:ietf:params:acme:error:tls")
+        && .contains("remote error: tls: handshake failure")
+        && .contains("urn:ietf:params:acme:error:caa (CAA record)")
+        && .contains("Authorization for b.test is PENDING: no reason given")
+        && .contains("status=CertRenewalRequired")
+        ]]>
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>reasons that cannot be retrieved do not stop the reset
+      </name>
+      <subjectX>[@at:AcmeCheck].@unreachableReasonsLog()
+      </subjectX>
+      <testX><![CDATA[
+        .contains("Error retrieving the reasons of a failed order")
+        && .contains("status=CertRenewalRequired")
+        ]]>
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a refused request logs its type and when to retry
+      </name>
+      <subjectX>[@at:AcmeCheck].@refusalLog()
+      </subjectX>
+      <testX><![CDATA[
+        .contains("urn:ietf:params:acme:error:rateLimited")
+        && .contains("too many failed authorizations")
+        && .contains("retry after 2026-12-27T08:00:00Z")
+        ]]>
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a new key alias keeps the keystore's other entries
+      </name>
+      <subjectX>[@at:AcmeCheck].@keystoreKeepsOtherEntries()
+      </subjectX>
+      <testX>.==true
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>the account's private key is not logged
+      </name>
+      <subjectX>[@at:AcmeCheck].@accountKeyLog()
+      </subjectX>
+      <testX><![CDATA[
+        .contains("Generated new account key")
+        && .contains("Read existing account key")
+        && !.contains("PRIVATE KEY")
+        ]]>
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>the organization is optional
+      </name>
+      <subjectX>[@at:AcmeCheck].@organizationIsOptional()
+      </subjectX>
+      <testX>.==true
+      </testX>
+    </test:Assertion>
+  </sequence>
+</test:TestGroup>
