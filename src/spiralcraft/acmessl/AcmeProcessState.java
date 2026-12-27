@@ -2,9 +2,9 @@ package spiralcraft.acmessl;
 
 import spiralcraft.vfs.Resource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URL;
 import java.time.Instant;
 import java.util.Date;
@@ -12,6 +12,8 @@ import java.util.Date;
 import spiralcraft.json.FromJson;
 import spiralcraft.json.ToJson;
 import spiralcraft.lang.BindException;
+import spiralcraft.log.ClassLog;
+import spiralcraft.log.Level;
 import spiralcraft.text.ParseException;
 
 /**
@@ -25,6 +27,9 @@ import spiralcraft.text.ParseException;
  */
 public class AcmeProcessState
 {
+  private static final ClassLog log
+    =ClassLog.getInstance(AcmeProcessState.class);
+
   private static final long FIRST_DELAY_MS=60000;
   private static final long MAX_DELAY_MS=24*60*60000;
 
@@ -38,12 +43,29 @@ public class AcmeProcessState
     return Math.min(MAX_DELAY_MS,FIRST_DELAY_MS << Math.min(failures-1,11));
   }
 
+  /**
+   * The state kept in the backing store, or a new one when there is none or it
+   *   cannot be read
+   */
   public static final AcmeProcessState resolve(Resource backingStore)
     throws IOException
   { 
     AcmeProcessState state=new AcmeProcessState(backingStore);
     if (backingStore.exists())
-    { state.load();
+    {
+      try
+      { state.load();
+      }
+      catch (Exception x)
+      {
+        log.log
+          (Level.WARNING
+          ,"Starting with a new process state, cannot read "
+            +backingStore.getURI()
+          ,x
+          );
+        state=new AcmeProcessState(backingStore);
+      }
     }
     return state;
   }
@@ -169,8 +191,11 @@ public class AcmeProcessState
   { 
     try (InputStream in=backingStore.getInputStream())
     {
-      new FromJson<AcmeProcessState,InputStream>(AcmeProcessState.class)
-        .getInputStreamFn().evaluate(in, this);
+      FromJson<AcmeProcessState,InputStream> reader
+        =new FromJson<>(AcmeProcessState.class);
+      // Such as those of a later version
+      reader.setIgnoreUnrecognizedFields(true);
+      reader.getInputStreamFn().evaluate(in, this);
     }
     catch (BindException x)
     { throw new IOException(x);
@@ -183,11 +208,12 @@ public class AcmeProcessState
   public void store()
     throws IOException
   {
-    try (OutputStream out=backingStore.getOutputStream())
+    try
     {
+      ByteArrayOutputStream out=new ByteArrayOutputStream();
       new ToJson<AcmeProcessState>(AcmeProcessState.class)
         .getOutputStreamFn().evaluate(out,this);
-      out.flush();
+      AcmeCertManager.replaceFile(backingStore,out.toByteArray());
     }
     catch (BindException x)
     { throw new IOException(x);

@@ -20,9 +20,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.Date;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -33,6 +37,7 @@ import spiralcraft.acmessl.AcmeProcessState;
 import spiralcraft.acmessl.AcmeProcessStatus;
 import spiralcraft.vfs.Resolver;
 import spiralcraft.vfs.Resource;
+import spiralcraft.vfs.ovl.OverlayResource;
 import spiralcraft.vfs.util.ResourceWrapper;
 
 /**
@@ -348,6 +353,184 @@ public class RenewalCheck
     }
   }
 
+  /**
+   * <p>How a start goes with a state file of the given content, and how the
+   *   renewal ends.
+   * </p>
+   */
+  public static String startWithState(String content)
+    throws Exception
+  {
+    try (RenewalCheck check=new RenewalCheck("state-"+content.length()))
+    {
+      Files.write
+        (new File(check.dir,"acmeProcessState.json").toPath()
+        ,content.getBytes(StandardCharsets.UTF_8)
+        );
+      check.boot("a.test");
+      return "failed="+check.state().getFailureCount()+" "+check.finish();
+    }
+  }
+
+  /**
+   * <p>Whether a certificate this many days old, with this many days to go, is
+   *   due for renewal at a start.
+   * </p>
+   */
+  public static boolean isDue(int daysOld,int daysToGo)
+    throws Exception
+  {
+    try (RenewalCheck check=new RenewalCheck("window-"+daysOld+"-"+daysToGo))
+    {
+      check.ca.daysBefore=daysOld;
+      check.ca.daysAfter=daysToGo;
+      check.boot("a.test");
+      check.finish();
+      check.boot("a.test");
+      return !check.isOperational();
+    }
+  }
+
+  /**
+   * <p>How a start ends with a certificate for a.test in place, for the
+   *   domains given, separated by a space.
+   * </p>
+   */
+  public static String domainsChanged(String domains)
+    throws Exception
+  {
+    try (RenewalCheck check=new RenewalCheck("domains-"+domains.length()))
+    {
+      check.boot("a.test");
+      check.finish();
+      check.boot(domains.split(" "));
+      return check.finish()+" names="
+        +check.keyManager.getCertificateChain("https")[0]
+          .getSubjectAlternativeNames().size();
+    }
+  }
+
+  /**
+   * <p>How a renewal ends when a domain is added while an order is pending.
+   * </p>
+   */
+  public static String domainAddedToOrder()
+    throws Exception
+  {
+    try (RenewalCheck check=new RenewalCheck("domainAddedToOrder"))
+    {
+      check.ca.stuck=true;
+      check.boot("a.test");
+      check.step();
+      check.ca.stuck=false;
+      check.boot("a.test","b.test");
+      return check.finish();
+    }
+  }
+
+  /**
+   * <p>The certificates issued to a manager that is set to renew for testing,
+   *   over many polls, and over those of a second start.
+   * </p>
+   */
+  public static String testingRenewal()
+    throws Exception
+  {
+    try (RenewalCheck check=new RenewalCheck("testing"))
+    {
+      String ret="";
+      for (int start=0;start<2;start++)
+      {
+        check.boot("a.test");
+        check.manager.setTestingAlwaysRenew(true);
+        for (int i=0;i<MAX_STEPS;i++)
+        {
+          check.step();
+          check.passTime();
+        }
+        ret+=check.ca.issued()+" ";
+      }
+      return ret.trim();
+    }
+  }
+
+  /**
+   * <p>Whether a renewal whose keystore cannot be written leaves the keystore
+   *   as it was, and the next one succeeds and keeps the file's permissions.
+   * </p>
+   */
+  public static String keystoreNotWritten()
+    throws Exception
+  {
+    try (RenewalCheck check=new RenewalCheck("notWritten"))
+    {
+      check.boot("a.test");
+      Path file=new File(check.dir,"https.jks").toPath();
+      boolean posix
+        =Files.getFileStore(file).supportsFileAttributeView("posix");
+      if (posix)
+      {
+        Files.setPosixFilePermissions
+          (file,PosixFilePermissions.fromString("rw-r-----"));
+      }
+      byte[] before=Files.readAllBytes(file);
+
+      // In the way of the new content
+      Path blocked=new File(check.dir,"https.jks.new").toPath();
+      Files.createDirectories(blocked.resolve("x"));
+      for (int i=0;i<MAX_STEPS && check.state().getFailureCount()==0;i++)
+      {
+        check.step();
+        check.passTime();
+      }
+      String ret
+        ="failed="+check.state().getFailureCount()
+          +" kept="+Arrays.equals(before,Files.readAllBytes(file));
+
+      Files.delete(blocked.resolve("x"));
+      Files.delete(blocked);
+      ret+=" "+check.finish();
+      return ret+" permissions="
+        +(!posix
+          || PosixFilePermissions.toString(Files.getPosixFilePermissions(file))
+              .equals("rw-r-----")
+         );
+    }
+  }
+
+  /**
+   * <p>Whether a renewal under an overlay writes the overlay's file, and leaves
+   *   the base's as it was.
+   * </p>
+   */
+  public static String underOverlay()
+    throws Exception
+  {
+    try (RenewalCheck check=new RenewalCheck("overlay"))
+    {
+      File base=new File(check.dir,"base");
+      File overlay=new File(check.dir,"overlay");
+      Files.createDirectories(base.toPath());
+      Files.createDirectories(overlay.toPath());
+      check.boot("a.test");
+      Path baseFile=new File(base,"https.jks").toPath();
+      Files.move(new File(check.dir,"https.jks").toPath(),baseFile);
+      byte[] before=Files.readAllBytes(baseFile);
+
+      check.root
+        =new OverlayResource
+          (overlay.toURI()
+          ,Resolver.getInstance().resolve(overlay.toURI())
+          ,Resolver.getInstance().resolve(base.toURI())
+          );
+      check.boot("a.test");
+      return check.finish()
+        +" base="+Arrays.equals(before,Files.readAllBytes(baseFile))
+        +" overlay="+new File(overlay,"https.jks").exists();
+    }
+  }
+
+  private Resource root;
   private URI provider;
   private int wrongAnswers;
 
@@ -451,7 +634,10 @@ public class RenewalCheck
 
   private Resource resource(String name)
     throws Exception
-  { return Resolver.getInstance().resolve(new File(dir,name).toURI());
+  {
+    return root!=null
+      ?root.resolve(spiralcraft.util.Path.create(name))
+      :Resolver.getInstance().resolve(new File(dir,name).toURI());
   }
 
   /**

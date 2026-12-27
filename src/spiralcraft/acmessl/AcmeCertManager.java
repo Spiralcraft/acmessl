@@ -24,13 +24,17 @@ import spiralcraft.common.LifecycleException;
 import spiralcraft.log.ClassLog;
 import spiralcraft.log.Level;
 import spiralcraft.vfs.Resource;
+import spiralcraft.vfs.file.FileResource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.Key;
 import java.security.KeyPair;
 import java.security.KeyStore;
@@ -114,6 +118,9 @@ public class AcmeCertManager
   private int pollIntervalSeconds=3;
   private int orderPollIntervalSeconds=3;
   private volatile AcmePoller poller;
+
+  /** Whether testingAlwaysRenew has had its renewal since the start */
+  private boolean testingRenewed;
   private long httpsKeystoreTimestamp;
   private long renewalWindowStartTime;
   private AcmeKeyManagerWrapper keyManager;
@@ -134,6 +141,9 @@ public class AcmeCertManager
   { this.providerURI=providerURI;
   }
   
+  /**
+   * Renew the certificate once for each start, whatever its age, for testing
+   */
   public void setTestingAlwaysRenew(boolean testingAlwaysRenew)
   { this.testingAlwaysRenew=testingAlwaysRenew;
   }
@@ -155,6 +165,11 @@ public class AcmeCertManager
   { this.logLevel=logLevel;
   }
   
+  /**
+   * How many days before the end of the certificate to renew it. A certificate
+   *   that lasts less than three times as long is renewed in the last third of
+   *   its lifetime.
+   */
   public void setRenewalWindowDays(int renewalWindowDays)
   { this.renewalWindowDays=renewalWindowDays;
   }
@@ -188,6 +203,7 @@ public class AcmeCertManager
     { throw new LifecycleException("Error starting AcmeCertManager",x);
     }
     this.order=null;
+    this.testingRenewed=false;
   }
   
   @Override
@@ -669,7 +685,36 @@ public class AcmeCertManager
   private boolean couldBeInKeyRenewalWindow()
   { 
     return Clock.instance().approxTimeMillis()>=this.renewalWindowStartTime
-      || testingAlwaysRenew;
+      || needsTestingRenewal();
+  }
+
+  private boolean needsTestingRenewal()
+  { return testingAlwaysRenew && !testingRenewed;
+  }
+
+  /**
+   * Whether a certificate names every domain configured
+   */
+  private boolean coversDomains(X509Certificate cert)
+    throws CertificateException
+  {
+    HashSet<Object> names=new HashSet<>();
+    if (cert.getSubjectAlternativeNames()!=null)
+    {
+      // Each is a list of the type of name and the name
+      for (List<?> name : cert.getSubjectAlternativeNames())
+      { names.add(name.get(1));
+      }
+    }
+    for (String domain : domains)
+    {
+      if (!names.contains(Identifier.dns(domain).getDomain()))
+      {
+        log.info("HTTPS certificate does not name "+domain);
+        return false;
+      }
+    }
+    return true;
   }
   
   private boolean isSelfSigned(X509Certificate cert)
@@ -698,6 +743,7 @@ public class AcmeCertManager
     X509Certificate cert = null;
     boolean inRenewalWindow = false;
     boolean selfSigned = false;
+    boolean lacksDomain = false;
     if (httpsKeystoreResource.exists())
     {
       KeyStore ks = readHttpsKeystore();
@@ -714,22 +760,30 @@ public class AcmeCertManager
         if (logLevel.isInfo())
         { log.info("HTTPS certificate expires on "+new DateToString().toString(expiryDate));
         }
-        this.renewalWindowStartTime=expiryDate.getTime() - (renewalWindowDays * 86400000l);
+        long lifetime=expiryDate.getTime() - cert.getNotBefore().getTime();
+        long window=Math.min(renewalWindowDays * 86400000l,lifetime/3);
+        this.renewalWindowStartTime=expiryDate.getTime() - window;
         inRenewalWindow
           =Clock.instance().approxTimeMillis() >= this.renewalWindowStartTime;
         if (inRenewalWindow)
         { 
           if (logLevel.isInfo())
-          { log.info("HTTPS certificate within "+renewalWindowDays+" day renewal window");
+          { log.info("HTTPS certificate within "+(window/86400000l)+" day renewal window");
           }
         }
+        lacksDomain=!coversDomains(cert);
       }
     }
     
-    if (testingAlwaysRenew)
+    if (needsTestingRenewal())
     { log.fine("Triggering renewal because testingAlwaysRenew==true");
     }
-    if (selfSigned || inRenewalWindow || cert==null || testingAlwaysRenew)
+    if (selfSigned
+        || inRenewalWindow
+        || lacksDomain
+        || cert==null
+        || needsTestingRenewal()
+        )
     { 
       processState.setStatus(AcmeProcessStatus.CertRenewalRequired);
       storeProcessState();
@@ -746,6 +800,49 @@ public class AcmeCertManager
     
   }
   
+  private static void storeKeystore
+    (KeyStore ks,Resource resource,String passphrase)
+    throws KeyStoreException
+          , IOException
+          , NoSuchAlgorithmException
+          , CertificateException
+  {
+    ByteArrayOutputStream out=new ByteArrayOutputStream();
+    ks.store(out,passphrase.toCharArray());
+    replaceFile(resource,out.toByteArray());
+  }
+
+  /**
+   * Replace the content of a file in one step, so that a write that fails
+   *   leaves it as it was. The file keeps its permissions. A resource that is
+   *   not a file is written in place.
+   */
+  static void replaceFile(Resource resource,byte[] content)
+    throws IOException
+  {
+    FileResource fileResource=resource.unwrap(FileResource.class);
+    if (fileResource==null)
+    {
+      try (OutputStream out=resource.getOutputStream())
+      { out.write(content);
+      }
+      return;
+    }
+
+    java.nio.file.Path file=fileResource.getFile().toPath();
+    boolean exists=Files.exists(file);
+    if (exists)
+    { file=file.toRealPath();
+    }
+    java.nio.file.Path next=file.resolveSibling(file.getFileName()+".new");
+    Files.deleteIfExists(next);
+    if (exists)
+    { Files.copy(file,next,StandardCopyOption.COPY_ATTRIBUTES);
+    }
+    Files.write(next,content);
+    Files.move(next,file,StandardCopyOption.ATOMIC_MOVE);
+  }
+
   private KeyStore readHttpsKeystore() 
       throws KeyStoreException
         , IOException
@@ -795,11 +892,10 @@ public class AcmeCertManager
     chain.toArray(certArray);
     ks.setKeyEntry
       (certAlias, key, httpsKeystorePassphrase.toCharArray(), certArray);
-    try (OutputStream out=httpsKeystoreResource.getOutputStream())
-    { ks.store(out,httpsKeystorePassphrase.toCharArray());
-    }
+    storeKeystore(ks,httpsKeystoreResource,httpsKeystorePassphrase);
     order=null;
     login=null;
+    testingRenewed=true;
     processState.succeeded();
     storeProcessState();
 
@@ -945,9 +1041,7 @@ public class AcmeCertManager
       ,httpsKeystorePassphrase.toCharArray()
       ,new X509Certificate[] { pkcert }
       );
-    try (OutputStream out=httpsKeystoreResource.getOutputStream())
-    { ks.store(out,httpsKeystorePassphrase.toCharArray());
-    }
+    storeKeystore(ks,httpsKeystoreResource,httpsKeystorePassphrase);
     if (logLevel.isInfo())
     { log.info("Created new self-signed keypair for alias '"+certAlias+"'");
     }
@@ -1122,9 +1216,7 @@ public class AcmeCertManager
       ,accountKeystorePassphrase.toCharArray()
       ,new X509Certificate[] { pkcert }
       );
-    try (OutputStream out=accountKeystoreResource.getOutputStream())
-    { ks.store(out,accountKeystorePassphrase.toCharArray());
-    }
+    storeKeystore(ks,accountKeystoreResource,accountKeystorePassphrase);
 
     if (logLevel.isFine())
     { log.fine("Generated new account key");

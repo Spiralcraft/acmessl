@@ -207,5 +207,158 @@
       <testX>.=="installed=true orders=1 issued=1 requests=0"
       </testX>
     </test:Assertion>
+
+    <test:Assertion>
+      <name>an empty state file does not stop a start
+      </name>
+      <subjectX>[@at:RenewalCheck].@startWithState("")
+      </subjectX>
+      <testX>.=="failed=0 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a cut state file does not stop a start
+      </name>
+      <subjectX>[@at:RenewalCheck].@startWithState("{\"status\" : \"CertOp")
+      </subjectX>
+      <testX>.=="failed=0 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a member of a later version is ignored
+      </name>
+      <subjectX>[@at:RenewalCheck].@startWithState("{\"failureCount\" : 3, \"later\" : 1}")
+      </subjectX>
+      <testX>.=="failed=3 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 90 days with 31 to go is not due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(59,31)
+      </subjectX>
+      <testX>.==false
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 90 days with 29 to go is due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(61,29)
+      </subjectX>
+      <testX>.==true
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 64 days with 22 to go is not due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(42,22)
+      </subjectX>
+      <testX>.==false
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 63 days with 20 to go is due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(43,20)
+      </subjectX>
+      <testX>.==true
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 45 days with 16 to go is not due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(29,16)
+      </subjectX>
+      <testX>.==false
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 45 days with 14 to go is due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(31,14)
+      </subjectX>
+      <testX>.==true
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 6 days with 6 to go is not due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(0,6)
+      </subjectX>
+      <testX>.==false
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a certificate of 6 days with 1 to go is due
+      </name>
+      <subjectX>[@at:RenewalCheck].@isDue(5,1)
+      </subjectX>
+      <testX>.==true
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a domain added is ordered
+      </name>
+      <subjectX>[@at:RenewalCheck].@domainsChanged("a.test b.test")
+      </subjectX>
+      <testX>.=="installed=true orders=2 issued=2 names=2"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>the same domain in capitals is not
+      </name>
+      <subjectX>[@at:RenewalCheck].@domainsChanged("A.Test")
+      </subjectX>
+      <testX>.=="installed=true orders=1 issued=1 names=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a pending order for other domains is not used
+      </name>
+      <subjectX>[@at:RenewalCheck].@domainAddedToOrder()
+      </subjectX>
+      <testX>.=="installed=true orders=2 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal for testing is made once for each start
+      </name>
+      <subjectX>[@at:RenewalCheck].@testingRenewal()
+      </subjectX>
+      <testX>.=="1 2"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a write that fails leaves the keystore as it was
+      </name>
+      <subjectX>[@at:RenewalCheck].@keystoreNotWritten()
+      </subjectX>
+      <testX>.=="failed=1 kept=true installed=true orders=1 issued=1 permissions=true"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>the files are written in the overlay
+      </name>
+      <subjectX>[@at:RenewalCheck].@underOverlay()
+      </subjectX>
+      <testX>.=="installed=true orders=1 issued=1 base=true overlay=true"
+      </testX>
+    </test:Assertion>
   </sequence>
 </test:TestGroup>
