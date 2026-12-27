@@ -1,0 +1,211 @@
+<test:TestGroup
+  xmlns:test="class:/spiralcraft/test/"
+  xmlns:at="class:/spiralcraft/acmessl/test/"
+  >
+  <name>spiralcraft.acmessl the renewal cycle
+  </name>
+
+  <!-- A failed assertion fails the run, and so the build -->
+  <throwFailure>true
+  </throwFailure>
+
+  <sequence>
+    <test:Assertion>
+      <name>a start makes no request to the provider
+      </name>
+      <subjectX>[@at:RenewalCheck].@requestsAtStart()
+      </subjectX>
+      <testX>.==0
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step directory
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("directory")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step account
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("account")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step order
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("order")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=2 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step authorization
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("authorization")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step challenge
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("challenge")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step validation
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("validation")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=2 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step poll
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("poll")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step finalize
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("finalize")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step certificate
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("certificate")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a renewal recovers from a failure at the step import
+      </name>
+      <subjectX>[@at:RenewalCheck].@failureAt("import")
+      </subjectX>
+      <testX>.=="failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>the back-off doubles from a minute to a day
+      </name>
+      <subjectX>[@at:RenewalCheck].@backOffMinutes()
+      </subjectX>
+      <testX>.=="1 2 4 8 16 32 64 128 256 512 1024 1440 1440"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a later Retry-After wins over the back-off
+      </name>
+      <subjectX>[@at:RenewalCheck].@secondsAfterRefusal("7200")
+      </subjectX>
+      <testX><![CDATA[. > 7190 && . < 7210]]>
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>the back-off wins over a sooner Retry-After
+      </name>
+      <subjectX>[@at:RenewalCheck].@secondsAfterRefusal("5")
+      </subjectX>
+      <testX><![CDATA[. > 50 && . < 70]]>
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a restart keeps the back-off
+      </name>
+      <subjectX>[@at:RenewalCheck].@restartInBackOff()
+      </subjectX>
+      <testX>.=="failed=2 requests=0 installed=true orders=3 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a first start needs no provider
+      </name>
+      <subjectX>[@at:RenewalCheck].@startOffline()
+      </subjectX>
+      <testX>.=="served=CN=a.test failed=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a lost account key is replaced
+      </name>
+      <subjectX>[@at:RenewalCheck].@lostAccountKey()
+      </subjectX>
+      <testX>.=="installed=true orders=2 issued=2"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a lost order is replaced
+      </name>
+      <subjectX>[@at:RenewalCheck].@lostOrder()
+      </subjectX>
+      <testX>.=="installed=true orders=1 issued=1 failed=0"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a finished order is kept while the provider is out of reach
+      </name>
+      <subjectX>[@at:RenewalCheck].@finishedOrderOutOfReach()
+      </subjectX>
+      <testX>.=="failed=2 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>an order that stays pending ends the attempt
+      </name>
+      <subjectX>[@at:RenewalCheck].@stuckOrder()
+      </subjectX>
+      <testX>.=="failed=0 then=1 installed=true orders=1 issued=1"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>a time to poll again is not a failure
+      </name>
+      <subjectX>[@at:RenewalCheck].@polledLater()
+      </subjectX>
+      <testX>.=="waits=true installed=true orders=1 issued=1 failed=0"
+      </testX>
+    </test:Assertion>
+
+    <test:Assertion>
+      <name>the poller runs once, until the stop
+      </name>
+      <subjectX>[@at:RenewalCheck].@polled()
+      </subjectX>
+      <testX>.=="installed=true orders=1 issued=1 requests=0"
+      </testX>
+    </test:Assertion>
+  </sequence>
+</test:TestGroup>

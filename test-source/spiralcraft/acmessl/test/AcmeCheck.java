@@ -138,7 +138,7 @@ public class AcmeCheck
       call
         (manager
         ,"logFailure"
-        ,new Class<?>[] {String.class,Exception.class}
+        ,new Class<?>[] {String.class,Throwable.class}
         ,"Error initiating cert reorder"
         ,new AcmeLazyLoadingException(Order.class,url("order/1"),refusal)
         );
@@ -225,7 +225,7 @@ public class AcmeCheck
   }
 
   /**
-   * Run the renewal's completion on an order the provider made invalid
+   * Run a step of the renewal on an order the provider made invalid
    */
   private static String completeInvalidOrder
     (String name,boolean unreachable)
@@ -239,13 +239,14 @@ public class AcmeCheck
         ,new Session(url("directory").toURI())
         );
     set(manager,"order",new InvalidOrder(login,url("order/1"),unreachable));
+    set(manager,"attemptStartTime",System.currentTimeMillis());
 
     AcmeProcessState state=(AcmeProcessState) get(manager,"processState");
     state.setStatus(AcmeProcessStatus.ChallengeTriggered);
 
     Capture capture=new Capture();
     try
-    { call(manager,"completeRenewalProcess",new Class<?>[0]);
+    { call(manager,"update",new Class<?>[0]);
     }
     finally
     { ContextLog.pop();
@@ -259,13 +260,8 @@ public class AcmeCheck
     AcmeCertManager manager=new AcmeCertManager();
     manager.setDomain(new String[] {DOMAIN});
     manager.setKeystoreInfo(resource(name+".jks"),PASSPHRASE,alias);
-    // Set here and not by start(), which also starts the poller
-    set(manager,"primaryDomain",DOMAIN);
-    set
-      (manager
-      ,"processState"
-      ,AcmeProcessState.resolve(resource(name+"-state.json"))
-      );
+    set(manager,"processStateResource",resource(name+"-state.json"));
+    manager.start();
     return manager;
   }
 
@@ -299,7 +295,7 @@ public class AcmeCheck
   { return new URL("https://ca.test/"+path);
   }
 
-  private static Object get(AcmeCertManager manager,String name)
+  static Object get(AcmeCertManager manager,String name)
     throws Exception
   {
     Field field=AcmeCertManager.class.getDeclaredField(name);
@@ -307,7 +303,7 @@ public class AcmeCheck
     return field.get(manager);
   }
 
-  private static void set(AcmeCertManager manager,String name,Object value)
+  static void set(AcmeCertManager manager,String name,Object value)
     throws Exception
   {
     Field field=AcmeCertManager.class.getDeclaredField(name);
@@ -315,7 +311,7 @@ public class AcmeCheck
     field.set(manager,value);
   }
 
-  private static Object call
+  static Object call
     (AcmeCertManager manager,String name,Class<?>[] types,Object ... args)
     throws Exception
   {

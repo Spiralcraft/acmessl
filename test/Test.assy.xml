@@ -4,9 +4,14 @@
   >
   <!--
     The module's tests, run by test.ant.xml from this directory. They use no
-    network, and no server.
+    network but a provider of their own on the loopback address.
   -->
   <chain>
-    <at:AcmeTest/>
+    <task:Sequence>
+      <scenarios>
+        <at:AcmeTest/>
+        <at:RenewalTest/>
+      </scenarios>
+    </task:Sequence>
   </chain>
 </task:TaskRunner>

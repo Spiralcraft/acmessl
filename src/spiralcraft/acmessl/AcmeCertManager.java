@@ -1,7 +1,6 @@
 package spiralcraft.acmessl;
 
 import org.shredzone.acme4j.util.KeyPairUtils;
-import org.shredzone.acme4j.Account;
 import org.shredzone.acme4j.AccountBuilder;
 import org.shredzone.acme4j.Authorization;
 import org.shredzone.acme4j.Identifier;
@@ -14,7 +13,9 @@ import org.shredzone.acme4j.Certificate;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeLazyLoadingException;
+import org.shredzone.acme4j.exception.AcmeNetworkException;
 import org.shredzone.acme4j.exception.AcmeRateLimitedException;
+import org.shredzone.acme4j.exception.AcmeRetryAfterException;
 import org.shredzone.acme4j.exception.AcmeServerException;
 import org.shredzone.acme4j.util.CSRBuilder;
 import org.shredzone.acme4j.util.CertificateUtils;
@@ -30,7 +31,6 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.net.URI;
-import java.net.URL;
 import java.security.Key;
 import java.security.KeyPair;
 import java.security.KeyStore;
@@ -45,6 +45,7 @@ import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 
 import javax.net.ssl.KeyManager;
@@ -58,11 +59,25 @@ import spiralcraft.util.Path;
 import spiralcraft.util.string.DateToString;
 
 /**
- * Manages a single ACME renewable certificate for a TLS endpoint 
+ * <p>Manages a single ACME renewable certificate for a TLS endpoint
+ * </p>
+ *
+ * <p>Starting makes sure that there is a certificate to serve, self-signed if
+ *   need be, and does not contact the provider. Once the socket is ready a
+ *   poller does the rest: it checks the certificate, and when it needs renewal
+ *   makes an attempt to obtain one.
+ * </p>
+ *
+ * <p>An attempt that fails, at any step and for any reason, is dropped, and
+ *   another is made after a back-off (see AcmeProcessState), which a restart
+ *   does not shorten. Deleting the state file and restarting does.
+ * </p>
  */
 public class AcmeCertManager
   implements CertManager
 {
+  private static final long ATTEMPT_LIMIT_MS=10*60000;
+
   private final ClassLog log=ClassLog.getInstance(getClass());
   Level logLevel=Level.FINE;
   private Resource accountKeystoreResource;
@@ -83,29 +98,22 @@ public class AcmeCertManager
   private String[] domains;
   private String organization;
   
-  private class AuthEntry
-  {
-    String domain;
-    TlsAlpn01Challenge challenge;
-    Identifier identifier;
-    KeyPair keyPair;
-    X509Certificate cert;
-  }
-  
-  private final ArrayList<AuthEntry> authEntries = new ArrayList<>();
-  
   private Resource processStateResource;
   private AcmeProcessState processState;
 
   private Login login;
-  private Account account;
+
+  /**
+   * The order of the attempt in progress, or null when there is none
+   */
   private Order order;
+  private long attemptStartTime;
   private int renewalWindowDays=30;
   private boolean testingAlwaysRenew;
   
   private int pollIntervalSeconds=3;
   private int orderPollIntervalSeconds=3;
-  private boolean active;
+  private volatile AcmePoller poller;
   private long httpsKeystoreTimestamp;
   private long renewalWindowStartTime;
   private AcmeKeyManagerWrapper keyManager;
@@ -179,91 +187,118 @@ public class AcmeCertManager
     catch (IOException x)
     { throw new LifecycleException("Error starting AcmeCertManager",x);
     }
-    this.active=true;
-    new AcmePoller().start();
+    this.order=null;
   }
   
   @Override
   public void stop()
-  { this.active=false;
+  {
+    AcmePoller poller=this.poller;
+    this.poller=null;
+    if (poller!=null)
+    { Scheduler.instance().cancel(poller);
+    }
   }  
 
+  /**
+   * One step of the poller: move the order in progress forward, or see whether
+   *   the certificate needs renewal and an attempt is due. Every failure of an
+   *   attempt comes out here.
+   */
   private synchronized void update() 
   {
-    long time=Clock.instance().approxTimeMillis();
-    
-    if (processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
-       || processState.getStatus()==AcmeProcessStatus.OrderValidated
-       || processState.getStatus()==AcmeProcessStatus.OrderExecuted
-       )
-    {
-      if (order==null)
-      { 
-        log.warning("No order found in process status "+processState.getStatus());
-        try
-        {
-          resetRenewalProcess();
-        }
-        catch (Exception x)
-        { log.severe("Exception resetting renewal process",x);
-        }
-      }
-      else
-      {
-        if (processState.getNextOrderPollTime()==null 
-          || processState.getNextOrderPollTime().getTime()<time
-          )
-        { 
-          if (logLevel.isInfo())
-          { log.info("Checking order state in status "+processState.getStatus());
-          }
-          completeRenewalProcess();
-          processState.setNextOrderPollTime(new Date(time+orderPollIntervalSeconds*1000));
-          try
-          { processState.store();
-          }
-          catch (IOException x)
-          { log.log(Level.WARNING,"Error persisting process state",x);
-          }
-        }
-      }
-    }      
-    // Check to see if we're waiting for a verification or an order status ready
-    //   ChallengeTriggered
-    //   OrderValidated / OrderExecuted
-    //     update nextOrderCheckTime
-    
     try
-    { 
-      if (processState.getStatus()==AcmeProcessStatus.CertOperational
-          && (httpsKeystoreNeedsCheck()
-              || couldBeInKeyRenewalWindow()
-              )
-          )
-       { checkExistingCertStatus();
-       }
-    }
-    catch (Exception x)
-    { log.log(Level.WARNING,"Error checking certificate status",x);
-    }
-    
-
-    if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
-    { 
-      try
-      { initiateReorder();
+    {
+      long time=Clock.instance().approxTimeMillis();
+      if (order!=null)
+      {
+        if (isDue(processState.getNextOrderPollTime(),time))
+        { advanceOrder(time);
+        }
       }
-      catch (Exception x)
-      { logFailure("Error initiating cert reorder",x);
+      else if (processState.getStatus()==AcmeProcessStatus.CertOperational)
+      {
+        if (httpsKeystoreNeedsCheck() || couldBeInKeyRenewalWindow())
+        { checkExistingCertStatus();
+        }
       }
-      
+      else if (isDue(processState.getNextAttemptTime(),time))
+      { startAttempt(time);
+      }
     }
-    
-    if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
-    { triggerChallenges();
+    catch (Throwable x)
+    { attemptFailed("Error renewing certificate",x);
     }
   }
-  
+
+  private boolean isDue(Date due,long time)
+  { return due==null || due.getTime()<=time;
+  }
+
+  /**
+   * Begin an attempt to obtain a certificate, unless the keystore has a good
+   *   one by now
+   */
+  private void startAttempt(long time)
+    throws AcmeException
+      , IOException
+      , KeyStoreException
+      , CertificateException
+      , NoSuchAlgorithmException
+      , UnrecoverableKeyException
+  {
+    attemptStartTime=time;
+    processState.setNextOrderPollTime(null);
+    checkExistingCertStatus();
+    if (processState.getStatus()!=AcmeProcessStatus.CertOperational)
+    { 
+      login();
+      ensureDomainKeyPair();
+      openOrder();
+    }
+  }
+
+  /**
+   * End the attempt in progress, and set the time of the next one
+   *
+   * @param x What was thrown, or null when the reason is already logged
+   */
+  private void attemptFailed(String message,Throwable x)
+  {
+    if (x!=null)
+    { logFailure(message,x);
+    }
+    order=null;
+    login=null;
+
+    AcmeServerException refusal=findServerException(x);
+    processState.failed
+      (refusal instanceof AcmeRateLimitedException
+      ?((AcmeRateLimitedException) refusal).getRetryAfter()
+      :null
+      );
+    storeProcessState();
+    log.warning
+      ("Failed attempts to obtain a certificate: "
+      +processState.getFailureCount()
+      +". Next attempt at "+processState.getNextAttemptTime()
+      +", or on a restart after deleting "+processStateResource.getURI()
+      );
+  }
+
+  /**
+   * Keep the process state for the next start. An attempt goes on without it.
+   */
+  private void storeProcessState()
+  {
+    try
+    { processState.store();
+    }
+    catch (Exception x)
+    { log.log(Level.WARNING,"Error persisting process state",x);
+    }
+  }
+
   private KeyPair generateAccountKeyPair()
     throws IOException
   {
@@ -279,151 +314,65 @@ public class AcmeCertManager
           ,NoSuchAlgorithmException
           ,UnrecoverableKeyException
   { 
-    KeyPair accountKeyPair=ensureAccountKeyPair();
-    try
-    {
-      Session session=establishSession();
-      login=ensureAccount(session,accountKeyPair);
-      account=login.getAccount();
-      ensureDomainKeyPair();
-      checkExistingCertStatus();
-      
-      if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
-      { initiateReorder();
-      } 
-    }
-    catch (AcmeException x)
-    { throw new IOException("Error running ACME process",x);
-    }
-      
-
-  }
-
-  
-  private void initiateReorder()
-    throws AcmeException
-    ,IOException
-    ,KeyStoreException
-    ,CertificateException
-    ,NoSuchAlgorithmException
-    ,UnrecoverableKeyException
-  {
-
-    if (processState.getStatus()==AcmeProcessStatus.CertRenewalRequired)
-    { 
-      ensureDomainKeyPair();
-      ensureOrder();
-    }
-    
-    if (processState.getStatus()==AcmeProcessStatus.OrderOpened)
-    { processAuthorizations();
-    }
-  }
-  
-  /*
-   * Clear any existing order and recheck the cert status to recover from any
-   *   inconsistent state.
-   */
-  private void resetRenewalProcess()
-    throws IOException, KeyStoreException, NoSuchAlgorithmException, CertificateException
-  { 
-    log.warning("Resetting renewal process");
-    order=null;
-    processState.setOrderLoc(null);
-    processState.setStatus(null);
-    authEntries.clear();
+    ensureDomainKeyPair();
     checkExistingCertStatus();
   }
-  
+
   /**
-   * Polled to complete the renewal process after the order status changes
-   *   to valid.
+   * Move the order in progress forward, by its status at the provider
    */
-  private void completeRenewalProcess()
+  private void advanceOrder(long time)
+    throws AcmeException
+      , IOException
+      , KeyStoreException
+      , CertificateException
+      , NoSuchAlgorithmException
+      , UnrecoverableKeyException
   {
+    long limit=attemptStartTime+ATTEMPT_LIMIT_MS;
+    if (time>limit)
+    { 
+      log.warning
+        ("Order not complete after "+(ATTEMPT_LIMIT_MS/60000)+" minutes, in "
+        +"status "+order.getStatus()
+        );
+      attemptFailed(null,null);
+      return;
+    }
+    
+    long nextPoll=time+orderPollIntervalSeconds*1000;
     try
+    { order.update();
+    }
+    catch (AcmeRetryAfterException x)
     {
-      try
-      {
-        // We may get an exception here if order is no longer valid
-        order.update();
-      }
-      catch (AcmeServerException x)
-      {
-        if (x.getMessage().startsWith("No order"))
-        { 
-          log.warning("Existing order not valid, resetting. "
-              +processState.getOrderLoc()
-              );
-          resetRenewalProcess();
-          return;
-        }
-        else
-        { 
-          log.warning("Exception retrieving order "+x.getProblem().asJSON().toString());
-          throw x;
-        }
-      }
-      Status status=order.getStatus();
-      if (logLevel.isInfo())
-      { log.info("Order status: "+status);
-      }
-      if (status==Status.INVALID)
-      { 
+      // The order was updated nonetheless
+      nextPoll=Math.max(nextPoll,x.getRetryAfter().toEpochMilli());
+    }
+    processState.setNextOrderPollTime(new Date(Math.min(nextPoll,limit+1)));
+
+    Status status=order.getStatus();
+    if (logLevel.isInfo())
+    { log.info("Order status: "+status);
+    }
+    switch (status)
+    {
+      case INVALID:
         logOrderFailure();
-        resetRenewalProcess();
-        return;
-      }
-      if (processState.getStatus()==AcmeProcessStatus.OrderValidated
-          || processState.getStatus()==AcmeProcessStatus.ChallengeTriggered
-          )
-      { 
-        if (status==Status.READY)
+        processState.setOrderLoc(null);
+        attemptFailed(null,null);
+        break;
+      case READY:
+        if (processState.getStatus()!=AcmeProcessStatus.OrderExecuted)
         { sendCSR();
         }
-        else if (status==Status.PROCESSING || status==Status.VALID)
-        { 
-          processState.setStatus(AcmeProcessStatus.OrderExecuted);
-          processState.store();
-        }
-        order.update();
-        status=order.getStatus();
-        if (logLevel.isInfo())
-        { log.info("Order status: "+status);
-        }
-      }
-      
-      if (processState.getStatus()==AcmeProcessStatus.OrderExecuted)
-      {
-        if (status==Status.VALID)
-        { finalizeOrder();
-        }
-        else if (status==Status.PROCESSING)
-        { log.fine("Order is still processing. Polling until valid");
-        }
-      
-      }
-      
+        break;
+      case VALID:
+        finalizeOrder();
+        break;
+      default:
+        log.fine("Polling until the order is ready or valid");
     }
-    catch (IOException x)
-    { logFailure("Caught exception completing cert renewal",x);
-    }
-    catch (KeyStoreException x)
-    { logFailure("Caught exception completing cert renewal",x);
-    }
-    catch (NoSuchAlgorithmException x)
-    { logFailure("Caught exception completing cert renewal",x);
-    }
-    catch (CertificateException x)
-    { logFailure("Caught exception completing cert renewal",x);
-    }
-    catch (AcmeException x)
-    { logFailure("Caught exception completing cert renewal",x);
-    }
-    catch (UnrecoverableKeyException x)
-    { logFailure("Caught exception completing cert renewal",x);
-    }
-
   }
 
   /**
@@ -465,25 +414,32 @@ public class AcmeCertManager
    * Log an exception, with the type of the problem and the time to retry
    *   after when it comes from an answer of the provider
    */
-  private void logFailure(String message,Exception x)
+  private void logFailure(String message,Throwable x)
   {
-    Throwable cause=x;
-    while (cause!=null && !(cause instanceof AcmeServerException))
-    { cause=cause.getCause();
-    }
-
-    if (cause!=null)
+    AcmeServerException refusal=findServerException(x);
+    if (refusal!=null)
     {
-      message+=": "+describeProblem(((AcmeServerException) cause).getProblem());
-      if (cause instanceof AcmeRateLimitedException)
+      message+=": "+describeProblem(refusal.getProblem());
+      if (refusal instanceof AcmeRateLimitedException)
       {
-        Instant retryAfter=((AcmeRateLimitedException) cause).getRetryAfter();
+        Instant retryAfter=((AcmeRateLimitedException) refusal).getRetryAfter();
         if (retryAfter!=null)
         { message+=", retry after "+retryAfter;
         }
       }
     }
     log.log(Level.WARNING,message,x,1);
+  }
+
+  /**
+   * The provider's refusal an exception comes from, or null for none
+   */
+  private static AcmeServerException findServerException(Throwable x)
+  {
+    while (x!=null && !(x instanceof AcmeServerException))
+    { x=x.getCause();
+    }
+    return (AcmeServerException) x;
   }
 
   /**
@@ -517,6 +473,9 @@ public class AcmeCertManager
       , CertificateException
   {
     Certificate cert=order.getCertificate();
+    if (cert==null)
+    { throw new IOException("No certificate in valid order "+order.getLocation());
+    }
     if (logLevel.isFine())
     { log.fine("Got cert "+cert);
     }
@@ -537,61 +496,48 @@ public class AcmeCertManager
   
   }
   
-  private void processAuthorizations() 
+  /**
+   * Answer the challenge of each domain that is not authorized yet, and tell
+   *   the provider to try it
+   */
+  private void triggerChallenges()
     throws IOException
-          , KeyStoreException
-          , NoSuchAlgorithmException
-          , CertificateException
           , AcmeException
   {
-    boolean allValid=true;
-    List<Authorization> authorizations=order.getAuthorizations();
-    for (Authorization auth : authorizations) 
+    ArrayList<TlsAlpn01Challenge> challenges=new ArrayList<>();
+    for (Authorization auth : order.getAuthorizations())
     {
       if (logLevel.isFine())
       { log.fine(auth.getJSON().toString());
       }
       if (auth.getStatus() != Status.VALID) 
       {
-        allValid=false;
+        Identifier identifier=auth.getIdentifier();
         TlsAlpn01Challenge challenge = auth.findChallenge(TlsAlpn01Challenge.class);
-        AuthEntry entry = new AuthEntry();
-        entry.domain = auth.getIdentifier().getDomain();
-        entry.identifier = auth.getIdentifier();
-        byte[] acmeValidation = challenge.getAcmeValidation();
-        entry.keyPair = KeyPairUtils.createKeyPair(2048);
-        entry.cert = CertificateUtils
-          .createTlsAlpn01Certificate(entry.keyPair,entry.identifier,acmeValidation);
-        entry.challenge=challenge;
-        authEntries.add(entry);
-        if (this.keyManager!=null)
+        if (challenge==null)
         {
-          this.keyManager.addAcmeEntry
-            (auth.getIdentifier().getDomain(),entry.identifier,entry.keyPair,entry.cert);
+          throw new AcmeException
+            ("Provider offers no "+TlsAlpn01Challenge.TYPE+" challenge for "
+            +identifier.getDomain()
+            );
         }
+        KeyPair keyPair = KeyPairUtils.createKeyPair(2048);
+        X509Certificate cert = CertificateUtils
+          .createTlsAlpn01Certificate(keyPair,identifier,challenge.getAcmeValidation());
+        if (this.keyManager!=null)
+        { this.keyManager.addAcmeEntry(identifier.getDomain(),identifier,keyPair,cert);
+        }
+        challenges.add(challenge);
         if (logLevel.isFine())
-        { log.fine("Prepared alpn01 challenge: domain="+entry.domain+" id="+entry.identifier);
+        { log.fine("Prepared alpn01 challenge: id="+identifier);
         }
       }
     }
     
-    if (authorizations.size()>0)
-    {
-      if (allValid)
-      { 
-        if (logLevel.isFine())
-        { log.fine("All authorizations are valid");
-        }
-        processState.setStatus(AcmeProcessStatus.OrderValidated);
-        processState.store();
-      }
-      else
-      { 
-        if (logLevel.isFine())
-        { log.fine("Some authorizations require validation");
-        }
-      }
+    for (TlsAlpn01Challenge challenge : challenges)
+    { challenge.trigger();
     }
+    processState.setStatus(AcmeProcessStatus.ChallengeTriggered);
   }
 
   private void sendCSR() 
@@ -608,63 +554,23 @@ public class AcmeCertManager
     }
     order.execute(csr);
     processState.setStatus(AcmeProcessStatus.OrderExecuted);
-    processState.store();
+    storeProcessState();
   }
 
   /**
-   * Ensure that theres an open order or we create one for our domain
-   * @throws AcmeException
-   * @throws IOException 
+   * Take up the order an earlier attempt left, or make one, and start on what
+   *   its status calls for
    */
-  private void ensureOrder() 
+  private void openOrder()
     throws AcmeException
          , IOException
   {
-    if (processState.getOrderLoc()!=null)
-    { 
-      order=login.bindOrder(processState.getOrderLoc());
-      if (order!=null)
-      { 
-        if (logLevel.isFine())
-        { log.fine("Existing order found for "+processState.getOrderLoc());
-        }
-      }
-    }
-    Status orderStatus=null;
-    try
-    { 
-      if (order!=null)
-      { orderStatus=order.getStatus();
-      }
-    }
-    catch (AcmeLazyLoadingException x)
-    { 
-      log.log(Level.FINE,"Caught exception retrieving order status: "+x.getCause());
-      log.log(Level.FINE,"Not using existing order because it could be old");
-      order=null;
-      
-    }
-    
-    // Make sure the existing order wasn't executed against a previous CSR/keypair
-    if (   (processState.getStatus().compareTo(AcmeProcessStatus.OrderExecuted)<1
-           || processState.getStatus()==AcmeProcessStatus.CertRenewalRequired
-           )
-        && (orderStatus==Status.VALID
-            || orderStatus==Status.PROCESSING
-            || orderStatus==Status.INVALID
-           )
-       )
-    { 
-      log.fine("Not using existing order- it was executed against a prior CSR/KEY");
-      order=null;
-    }
-        
+    order=findSavedOrder();
     if (order==null)
     {
-      order = account.newOrder()
+      order = login.getAccount().newOrder()
         .domains(domains)
         .create();
-      authEntries.clear();
       processState.setOrderLoc(order.getLocation());
       if (logLevel.isFine())
       { log.fine("Created new order");
@@ -673,10 +579,78 @@ public class AcmeCertManager
     if (logLevel.isFine())
     { log.fine("Using order "+order.getJSON().toString());
     }
+
+    // Saved before anything else, so an attempt that fails from here on leaves
+    //   the order to the next one
     processState.setStatus(AcmeProcessStatus.OrderOpened);
-    processState.store();
+    storeProcessState();
+    switch (order.getStatus())
+    {
+      case READY:
+        processState.setStatus(AcmeProcessStatus.OrderValidated);
+        break;
+      case PROCESSING:
+      case VALID:
+        processState.setStatus(AcmeProcessStatus.OrderExecuted);
+        break;
+      default:
+        triggerChallenges();
+    }
+    storeProcessState();
   }
   
+  /**
+   * The order an earlier attempt left, or null when there is none that can be
+   *   used. One that is complete holds a certificate that was not stored.
+   */
+  private Order findSavedOrder()
+    throws AcmeException
+  {
+    if (processState.getOrderLoc()==null)
+    { return null;
+    }
+    Order saved=login.bindOrder(processState.getOrderLoc());
+    try
+    {
+      HashSet<Identifier> identifiers=new HashSet<>();
+      for (String domain : domains)
+      { identifiers.add(Identifier.dns(domain));
+      }
+      if (saved.getStatus()!=Status.INVALID
+          && identifiers.equals(new HashSet<>(saved.getIdentifiers()))
+          )
+      {
+        if (logLevel.isFine())
+        { log.fine("Existing order found for "+processState.getOrderLoc());
+        }
+        return saved;
+      }
+    }
+    catch (AcmeLazyLoadingException x)
+    {
+      if (isTransient(x.getCause()))
+      { throw x;
+      }
+      logFailure("Existing order is lost",x);
+    }
+    processState.setOrderLoc(null);
+    return null;
+  }
+
+  /**
+   * Whether an error says nothing of what was asked for, only that the provider
+   *   could not answer now
+   */
+  private boolean isTransient(Throwable x)
+  {
+    return x instanceof AcmeNetworkException
+      || x instanceof AcmeRateLimitedException
+      || ( x instanceof AcmeServerException
+           && ((AcmeServerException) x).getType().toString()
+               .endsWith(":serverInternal")
+         );
+  }
+
   /**
    * Indicate whether the https keystore may have changed since we last checked it 
    */
@@ -758,15 +732,15 @@ public class AcmeCertManager
     if (selfSigned || inRenewalWindow || cert==null || testingAlwaysRenew)
     { 
       processState.setStatus(AcmeProcessStatus.CertRenewalRequired);
-      processState.store();
+      storeProcessState();
     }
     else
     { 
       if (logLevel.isInfo())
       { log.info("HTTPS certificate is valid and operational");
       }
-      processState.setStatus(AcmeProcessStatus.CertOperational);
-      processState.store();
+      processState.succeeded();
+      storeProcessState();
     
     }
     
@@ -807,6 +781,16 @@ public class AcmeCertManager
     KeyStore ks = readHttpsKeystore();
     PrivateKey key
       = (PrivateKey) ks.getKey(certAlias,httpsKeystorePassphrase.toCharArray());
+    if (key==null
+        || !chain.get(0).getPublicKey().equals
+              (ks.getCertificate(certAlias).getPublicKey())
+        )
+    {
+      // The keystore was replaced after the order was made
+      processState.setOrderLoc(null);
+      throw new KeyStoreException
+        ("The certificate is not for the key of alias '"+certAlias+"'");
+    }
     X509Certificate[] certArray=new X509Certificate[chain.size()];
     chain.toArray(certArray);
     ks.setKeyEntry
@@ -814,8 +798,10 @@ public class AcmeCertManager
     try (OutputStream out=httpsKeystoreResource.getOutputStream())
     { ks.store(out,httpsKeystorePassphrase.toCharArray());
     }
-    processState.setStatus(AcmeProcessStatus.CertOperational);
-    processState.store();
+    order=null;
+    login=null;
+    processState.succeeded();
+    storeProcessState();
 
     if (logLevel.isInfo())
     { 
@@ -978,9 +964,6 @@ public class AcmeCertManager
     { 
       AcmeKeyManagerWrapper kmw 
         =new AcmeKeyManagerWrapper((X509ExtendedKeyManager) keyManager,this);
-      for (AuthEntry entry: authEntries)
-      { kmw.addAcmeEntry(entry.domain,entry.identifier,entry.keyPair,entry.cert);
-      }
       this.keyManager=kmw;
       return kmw;
     }
@@ -990,45 +973,30 @@ public class AcmeCertManager
   }
   
   /** 
-   * Ensures that a provider account exists for our accountKeyPair. Create one
-   *   or login to an existing one.
+   * Log in to the provider with our account key. The provider answers a key it
+   *   knows with its account, and makes an account for one it does not, so a
+   *   key that was replaced is no obstacle.
    * 
-   * @param session
-   * @param accountKeyPair
-   * @return
    * @throws AcmeException
    * @throws IOException
    */
-  private Login ensureAccount(Session session,KeyPair accountKeyPair)
-    throws AcmeException,IOException
+  private void login()
+    throws AcmeException
+      ,IOException
+      ,KeyStoreException
+      ,CertificateException
+      ,NoSuchAlgorithmException
+      ,UnrecoverableKeyException
   {
-    Login login=null;
-    if (processState.getStatus().compareTo(AcmeProcessStatus.AccountValid)<0)
-    {
-      login=new AccountBuilder()
-          .addContact(accountContactURI)
-          .agreeToTermsOfService()
-          .useKeyPair(accountKeyPair)
-          .createLogin(session);
-      Account account=login.getAccount();
-      URL accountLocationUrl = account.getLocation();
-      processState.setAccountLocation(accountLocationUrl);
-      processState.advanceStatus(AcmeProcessStatus.AccountValid);
-      processState.store();
-      log.info("Created new ACME account");
+    login=new AccountBuilder()
+        .addContact(accountContactURI)
+        .agreeToTermsOfService()
+        .useKeyPair(ensureAccountKeyPair())
+        .createLogin(establishSession());
+    processState.setAccountLocation(login.getAccountLocation());
+    if (logLevel.isFine())
+    { log.fine("Logged into account "+login.getAccountLocation());
     }
-    else if (processState.getAccountLocation()!=null)
-    {
-      login=session.login(processState.getAccountLocation(), accountKeyPair);
-      account=login.getAccount();
-      processState.advanceStatus(AcmeProcessStatus.AccountValid);
-      processState.store();
-      if (logLevel.isFine())
-      { log.fine("Logged into existing account");
-      }
-    }
-    return login;
-    
   }
   
   /**
@@ -1113,8 +1081,6 @@ public class AcmeCertManager
           if (logLevel.isFine())
           { log.fine("Read existing account key");
           }
-          processState.advanceStatus(AcmeProcessStatus.AccountKeyValid);
-          processState.store();
         }
         
       }
@@ -1159,9 +1125,7 @@ public class AcmeCertManager
     try (OutputStream out=accountKeystoreResource.getOutputStream())
     { ks.store(out,accountKeystorePassphrase.toCharArray());
     }
-    processState.advanceStatus(AcmeProcessStatus.AccountKeyValid);
-    processState.store();
-    
+
     if (logLevel.isFine())
     { log.fine("Generated new account key");
     }
@@ -1184,66 +1148,43 @@ public class AcmeCertManager
   }
   
   /**
-   * Called when the server is accepting connections, at which time the challenge
-   *   can be triggered.
+   * Called when the server is accepting connections, at which time challenges
+   *   can be answered. Starts the poller.
    */
   @Override
-  public void socketReady()
+  public synchronized void socketReady()
   {
     if (logLevel.isFine())
     { log.fine("Socket ready");
     }
-    triggerChallenges();
-  }
-
-  public void triggerChallenges()
-  {
-    try
+    if (poller==null)
     {
-      for (AuthEntry entry: authEntries)
-      {
-        if (logLevel.isFine())
-        { log.fine("Triggering ALPN01 Challenge for "+entry.domain);
-        }
-        entry.challenge.trigger();
-      }
-      if (!authEntries.isEmpty())
-      {
-        processState.setStatus(AcmeProcessStatus.ChallengeTriggered);
-        processState.store();
-      }
-
+      poller=new AcmePoller();
+      poller.schedule();
     }
-    catch (AcmeException x)
-    { logFailure("Exception triggering ALPN01 challenge",x);
-    }
-    catch (IOException x)
-    { log.log(Level.WARNING,"Exception storing AcmeProcessState",x);
-    }
-
   }
-  
+
   class AcmePoller
     implements Runnable
   {
-    public void start()
+    private void schedule()
     { Scheduler.instance().scheduleIn(this, pollIntervalSeconds * 1000);
     }
     
     @Override
     public void run()
     { 
-      if (!active)
+      if (poller!=this)
       { return;
       }
       try
       { update();
       }
-      catch (Exception x)
-      { logFailure("Error running ACME polling cycle",x);
-      }
       finally
-      { Scheduler.instance().scheduleIn(this, pollIntervalSeconds * 1000);
+      {
+        if (poller==this)
+        { schedule();
+        }
       }
     }
   }

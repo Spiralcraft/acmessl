@@ -18,6 +18,9 @@
   </path>
 
   <property name="classpath" refid="classpath"/>
+  <property name="test-classpath"
+    value="lib/bcprov-jdk15on.jar:lib/bcpkix-jdk15on.jar"
+  />
 
 	<property name="depends.dir" location="../../repo"/>
   <property file="../../build.local/build.properties"/>
